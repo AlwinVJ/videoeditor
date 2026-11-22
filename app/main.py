@@ -28,7 +28,7 @@ TEMP_DIR.mkdir(exist_ok=True)
 def run_app():
     # Set wide layout and expanded sidebar
     st.set_page_config(
-        page_title="AI Video Editor",
+        page_title="AIdeo - AI-Powered Video Editing Application",
         page_icon="🎬",
         layout="wide",
         initial_sidebar_state="expanded",

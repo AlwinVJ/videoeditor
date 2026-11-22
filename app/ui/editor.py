@@ -34,8 +34,8 @@ def render_editor_page(temp_dir: Path):
                 🎬
             </div>
             <div>
-                <div class="header-text-title">Video Editor</div>
-                <div class="header-text-desc">Edit your video, apply background effects, and enhance it with AI tools.</div>
+                <div class="header-text-title">AIdeo</div>
+                <div class="header-text-desc header-text-subtitle">AI-Powered Video Editing Application</div>
             </div>
         </div>
         """,

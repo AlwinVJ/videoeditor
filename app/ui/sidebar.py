@@ -14,19 +14,12 @@ def render_sidebar(temp_dir: Path):
         # Branding Header
         st.markdown(
             """
-            <style>
-                /* Move branding slightly upward */
-                .sidebar-brand-container {
-                    margin-top: 1.6rem;
-                }
-            </style>
-            
             <div class="sidebar-brand-container">
                 <div class="brand-icon-box">
                     <span>▶</span>
                 </div>
                 <div>
-                    <div class="brand-text-title">AI Video Editor</div>
+                    <div class="brand-text-title">AIdeo</div>
                     <div class="brand-text-subtitle">Edit • Enhance • Add B-roll</div>
                 </div>
             </div>

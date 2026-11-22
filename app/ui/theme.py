@@ -95,6 +95,7 @@ def apply_theme():
         display: flex;
         align-items: center;
         gap: 12px;
+        margin-top: 1.6rem;
         margin-bottom: 2rem;
         padding-left: 4px;
     }
@@ -110,19 +111,23 @@ def apply_theme():
         font-size: 20px;
         color: white;
         box-shadow: 0 4px 12px rgba(124, 92, 252, 0.35);
+        flex-shrink: 0;
     }
 
     .brand-text-title {
-        font-size: 1.15rem;
+        font-size: 1.25rem;
         font-weight: 700;
         color: #ffffff;
         line-height: 1.2;
+        letter-spacing: -0.01em;
     }
 
     .brand-text-subtitle {
-        font-size: 0.72rem;
+        font-size: 0.70rem;
         color: #8b90a7;
         margin-top: 2px;
+        line-height: 1.25;
+        overflow-wrap: break-word;
     }
 
     /* Sidebar Navigation Item */
@@ -444,6 +449,7 @@ def apply_theme():
         align-items: center;
         justify-content: center;
         font-size: 22px;
+        flex-shrink: 0;
     }
 
     .header-text-title {
@@ -452,13 +458,16 @@ def apply_theme():
         color: #ffffff;
         margin: 0;
         line-height: 1.2;
+        letter-spacing: -0.01em;
     }
 
+    .header-text-subtitle,
     .header-text-desc {
         font-size: 0.88rem;
         color: #8b90a7;
         margin-top: 4px;
         margin-bottom: 0;
+        line-height: 1.3;
     }
 
     /* =====================================================================
