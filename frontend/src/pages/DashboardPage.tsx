@@ -1,55 +1,14 @@
 import { Link } from "react-router-dom";
-import {
-  ArrowRight,
-  Clapperboard,
-  Cloud,
-  Download,
-  Film,
-  Sparkles,
-} from "lucide-react";
-import { Card } from "@/components/common/Card";
-import { Badge } from "@/components/common/Badge";
+import { ArrowRight, Film, Play, Wand2, Zap } from "lucide-react";
 import { Button } from "@/components/common/Button";
 import { StatusBanner } from "@/components/common/Alert";
 import { useAppStore } from "@/store/useAppStore";
 
 export function DashboardPage() {
-  const { backendHealth, backendHealthError, processedVideo, sourceVideo } = useAppStore();
+  const { backendHealthError, processedVideo, sourceVideo } = useAppStore();
 
   return (
-    <div className="space-y-8">
-      {/* Main Application Header */}
-      <div className="flex flex-wrap items-center justify-between gap-4">
-        <div className="flex items-center gap-4">
-          <div className="flex h-12 w-12 shrink-0 items-center justify-center rounded-xl border border-[#2b2f48] bg-[#1a1c2a] text-2xl">
-            <Film className="h-6 w-6 text-[#a78bfa]" />
-          </div>
-          <div>
-            <h1 className="text-2xl font-bold tracking-tight text-white sm:text-3xl">
-              AIdeo
-            </h1>
-            <p className="mt-1 text-sm text-[#8b90a7]">
-              AI-Powered Video Editing Application
-            </p>
-          </div>
-        </div>
-
-        <div className="flex flex-wrap items-center gap-2">
-          <Badge variant={backendHealth?.services?.storage_configured ? "emerald" : "amber"}>
-            <Cloud className="h-3 w-3" />
-            Backblaze B2 {backendHealth?.services?.storage_configured ? "Connected" : "Config Pending"}
-          </Badge>
-          {processedVideo && (
-            <Link to="/preview">
-              <Button variant="outline" size="sm">
-                <Download className="h-3.5 w-3.5" />
-                View Ready Output
-              </Button>
-            </Link>
-          )}
-        </div>
-      </div>
-
+    <div className="space-y-10 py-2 lg:py-6">
       {backendHealthError && (
         <StatusBanner
           variant="error"
@@ -58,95 +17,121 @@ export function DashboardPage() {
         />
       )}
 
-      {/* Primary Workspace Entry Points */}
-      <div className="grid gap-6 md:grid-cols-2">
-        <Card className="flex flex-col justify-between border-[#282d44] transition-colors hover:border-[#6c5ce7]">
-          <div className="space-y-3">
-            <div className="flex items-center justify-between">
-              <div className="flex h-10 w-10 items-center justify-center rounded-xl bg-[#6c5ce7]/20 text-[#a78bfa]">
-                <Clapperboard className="h-5 w-5" />
-              </div>
-              <Badge variant="violet">Workspace 1</Badge>
-            </div>
-            <h2 className="text-lg font-semibold text-white">Video Editor</h2>
-            <p className="text-sm leading-relaxed text-[#8b90a7]">
-              Upload videos directly to private Backblaze B2 storage, apply MediaPipe AI
-              person segmentation with background blur, custom image replacement, or studio
-              white backdrops, and preserve original audio with FFmpeg.
+      {/* Hero Section matching Reference Image 1 (Welcome to AIdeo) */}
+      <section className="grid items-center gap-8 lg:grid-cols-12">
+        <div className="space-y-5 lg:col-span-7">
+          <div className="space-y-2">
+            <h1 className="text-4xl font-bold tracking-tight text-white sm:text-5xl">
+              Welcome to <span className="text-[#7C5CFC]">AIdeo</span>
+            </h1>
+            <p className="text-xl font-medium text-[#D6D8E5]">Edit. Enhance. Create.</p>
+            <p className="text-xs font-medium uppercase tracking-wider text-[#7A7F99]">
+              AI-Powered Video Editing Application
             </p>
           </div>
-          <div className="mt-6 flex items-center justify-between border-t border-[#1f2336] pt-4">
-            <span className="text-xs text-[#6b7280]">
-              {sourceVideo ? `Loaded: ${sourceVideo.filename}` : "MP4, MOV, AVI supported"}
-            </span>
+
+          <p className="max-w-lg text-sm leading-relaxed text-[#8D91A5]">
+            Remove backgrounds, add effects and create stunning videos with AI-powered
+            tools. Stream directly through private Backblaze B2 storage with Groq
+            transcription and FFmpeg rendering.
+          </p>
+
+          <div className="flex flex-wrap items-center gap-3 pt-1">
             <Link to="/editor">
-              <Button variant="primary" size="sm">
-                Open Editor
-                <ArrowRight className="h-3.5 w-3.5" />
+              <Button variant="primary" size="lg">
+                Start Editing
+                <ArrowRight className="h-4 w-4" />
               </Button>
             </Link>
-          </div>
-        </Card>
-
-        <Card className="flex flex-col justify-between border-[#282d44] transition-colors hover:border-[#06b6d4]">
-          <div className="space-y-3">
-            <div className="flex items-center justify-between">
-              <div className="flex h-10 w-10 items-center justify-center rounded-xl bg-[#06b6d4]/20 text-[#67e8f9]">
-                <Sparkles className="h-5 w-5" />
-              </div>
-              <Badge variant="cyan">Workspace 2</Badge>
-            </div>
-            <h2 className="text-lg font-semibold text-white">AI B-roll Workspace</h2>
-            <p className="text-sm leading-relaxed text-[#8b90a7]">
-              Transcribe audio with Groq Whisper, extract context-aware visual keywords with
-              Groq LLM, browse AI-suggested and manually searched Pixabay footage, and stitch
-              non-overlapping B-roll cutaways onto your timeline.
-            </p>
-          </div>
-          <div className="mt-6 flex items-center justify-between border-t border-[#1f2336] pt-4">
-            <span className="text-xs text-[#6b7280]">
-              5-step guided B-roll pipeline
-            </span>
             <Link to="/broll">
-              <Button variant="secondary" size="sm">
-                Open AI B-roll
-                <ArrowRight className="h-3.5 w-3.5" />
+              <Button variant="outline" size="lg">
+                AI B-roll Studio
               </Button>
             </Link>
+            {processedVideo && (
+              <Link to="/preview">
+                <Button variant="secondary" size="lg">
+                  Preview Output
+                </Button>
+              </Link>
+            )}
           </div>
-        </Card>
-      </div>
 
-      {/* Capabilities Overview */}
-      <Card>
-        <h3 className="mb-4 text-sm font-semibold text-white">Platform Capabilities</h3>
-        <div className="grid gap-4 sm:grid-cols-2 lg:grid-cols-4">
-          <div className="rounded-xl border border-[#1f2336] bg-[#10121c] p-4">
-            <div className="text-xs font-semibold text-[#a78bfa]">Person Segmentation</div>
-            <p className="mt-1 text-xs leading-relaxed text-[#8b90a7]">
-              MediaPipe TFLite segmentation with temporal frame stride and resolution capping.
-            </p>
-          </div>
-          <div className="rounded-xl border border-[#1f2336] bg-[#10121c] p-4">
-            <div className="text-xs font-semibold text-[#34d399]">Direct B2 Uploads</div>
-            <p className="mt-1 text-xs leading-relaxed text-[#8b90a7]">
-              Short-lived presigned PUT &amp; GET URLs stream media directly with private bucket isolation.
-            </p>
-          </div>
-          <div className="rounded-xl border border-[#1f2336] bg-[#10121c] p-4">
-            <div className="text-xs font-semibold text-[#67e8f9]">Groq Whisper &amp; LLM</div>
-            <p className="mt-1 text-xs leading-relaxed text-[#8b90a7]">
-              Speech-to-text timestamps and visual search query curation powered by Groq APIs.
-            </p>
-          </div>
-          <div className="rounded-xl border border-[#1f2336] bg-[#10121c] p-4">
-            <div className="text-xs font-semibold text-[#fde68a]">Multi-Clip FFmpeg Overlay</div>
-            <p className="mt-1 text-xs leading-relaxed text-[#8b90a7]">
-              Combines AI-suggested and manual Pixabay clips with automatic overlap partitioning.
-            </p>
+          {sourceVideo && (
+            <div className="text-xs text-[#8D91A5]">
+              Active project: <span className="font-medium text-white">{sourceVideo.filename}</span>
+            </div>
+          )}
+        </div>
+
+        {/* Studio Player Visual Frame matching Reference Image 1 */}
+        <div className="flex justify-center lg:col-span-5">
+          <div className="relative w-full max-w-sm">
+            <div className="absolute -inset-6 rounded-full bg-[#6D4AFF]/15 blur-3xl" aria-hidden="true" />
+            <div className="relative aspect-[16/10] w-full -rotate-3 rounded-2xl border border-[#3B326B] bg-gradient-to-br from-[#1B1D2E] via-[#131524] to-[#0E0F18] p-4 shadow-[0_20px_50px_rgba(0,0,0,0.6)]">
+              <div className="relative flex h-full w-full items-center justify-center overflow-hidden rounded-xl border border-[#2B2E47] bg-gradient-to-tr from-[#121526] via-[#1B223C] to-[#26234A]">
+                <div className="flex h-14 w-14 items-center justify-center rounded-full border border-white/25 bg-white/10 text-white backdrop-blur-sm">
+                  <Play className="ml-0.5 h-6 w-6 fill-current" />
+                </div>
+                <span className="absolute right-2.5 top-2.5 rounded-md border border-[#7C5CFC]/50 bg-[#6D4AFF]/85 px-2 py-0.5 text-[11px] font-bold tracking-wide text-white">
+                  AI
+                </span>
+                <div className="absolute bottom-3 left-3 right-3 flex items-center gap-2">
+                  <span className="h-1 flex-1 rounded-full bg-white/15">
+                    <span className="block h-full w-2/5 rounded-full bg-[#7C5CFC]" />
+                  </span>
+                </div>
+              </div>
+              <div className="mt-2.5 flex items-center justify-between px-1">
+                <div className="h-1.5 w-14 rounded-full bg-[#2B2E45]" />
+                <div className="h-1.5 w-8 rounded-full bg-[#6D4AFF]/60" />
+              </div>
+            </div>
           </div>
         </div>
-      </Card>
+      </section>
+
+      {/* Bottom 3 Capability Cards matching Reference Image 1 */}
+      <section className="grid gap-4 md:grid-cols-3">
+        <Link
+          to="/editor"
+          className="group rounded-xl border border-[#222436] bg-[#14151F] p-5 transition-colors hover:border-[#6D4AFF]/60"
+        >
+          <div className="mb-3 flex h-9 w-9 items-center justify-center rounded-lg bg-[#6D4AFF]/15 text-[#9B82FF] transition-colors group-hover:bg-[#6D4AFF] group-hover:text-white">
+            <Wand2 className="h-4 w-4" />
+          </div>
+          <h2 className="text-sm font-semibold text-white">Background Removal</h2>
+          <p className="mt-1 text-xs leading-relaxed text-[#8D91A5]">
+            Remove or blur backgrounds with ease.
+          </p>
+        </Link>
+
+        <Link
+          to="/broll"
+          className="group rounded-xl border border-[#222436] bg-[#14151F] p-5 transition-colors hover:border-[#6D4AFF]/60"
+        >
+          <div className="mb-3 flex h-9 w-9 items-center justify-center rounded-lg bg-[#6D4AFF]/15 text-[#9B82FF] transition-colors group-hover:bg-[#6D4AFF] group-hover:text-white">
+            <Film className="h-4 w-4" />
+          </div>
+          <h2 className="text-sm font-semibold text-white">AI B-roll</h2>
+          <p className="mt-1 text-xs leading-relaxed text-[#8D91A5]">
+            Add relevant B-roll clips with AI.
+          </p>
+        </Link>
+
+        <Link
+          to={processedVideo ? "/preview" : "/settings"}
+          className="group rounded-xl border border-[#222436] bg-[#14151F] p-5 transition-colors hover:border-[#6D4AFF]/60"
+        >
+          <div className="mb-3 flex h-9 w-9 items-center justify-center rounded-lg bg-[#6D4AFF]/15 text-[#9B82FF] transition-colors group-hover:bg-[#6D4AFF] group-hover:text-white">
+            <Zap className="h-4 w-4" />
+          </div>
+          <h2 className="text-sm font-semibold text-white">Fast Processing</h2>
+          <p className="mt-1 text-xs leading-relaxed text-[#8D91A5]">
+            Get results quickly.
+          </p>
+        </Link>
+      </section>
     </div>
   );
 }

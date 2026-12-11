@@ -9,7 +9,7 @@ export function Card({
   return (
     <div
       className={cn(
-        "rounded-2xl border border-[#22263a] bg-[#141622] p-5 shadow-[0_4px_20px_rgba(0,0,0,0.18)]",
+        "rounded-xl border border-[#222436] bg-[#14151F] p-5",
         className
       )}
       {...props}
@@ -33,24 +33,28 @@ export function CardHeader({
 export function StepBadge({
   step,
   accent = "violet",
+  completed = false,
 }: {
-  step: number;
+  step?: number;
   accent?: "violet" | "cyan" | "emerald";
+  completed?: boolean;
 }) {
-  const colors = {
-    violet: "bg-[#6c5ce7]/20 text-[#a78bfa] border-[#6c5ce7]/40",
-    cyan: "bg-[#06b6d4]/20 text-[#67e8f9] border-[#06b6d4]/40",
-    emerald: "bg-[#10b981]/20 text-[#34d399] border-[#10b981]/40",
-  }[accent];
+  const colors = completed
+    ? "bg-[#6D4AFF] text-white border-[#7C5CFC]"
+    : {
+        violet: "bg-[#6D4AFF] text-white border-[#7C5CFC]",
+        cyan: "bg-[#06B6D4]/20 text-[#67E8F9] border-[#06B6D4]/50",
+        emerald: "bg-[#10B981]/20 text-[#34D399] border-[#10B981]/50",
+      }[accent];
 
   return (
     <span
       className={cn(
-        "inline-flex h-7 w-7 shrink-0 items-center justify-center rounded-full border text-xs font-bold",
+        "inline-flex h-6 w-6 shrink-0 items-center justify-center rounded-full border text-xs font-bold",
         colors
       )}
     >
-      {step}
+      {completed ? "✓" : step}
     </span>
   );
 }

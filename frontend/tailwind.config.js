@@ -4,19 +4,20 @@ export default {
   theme: {
     extend: {
       colors: {
-        canvas: "#0b0d14",
-        panel: "#141622",
-        recessed: "#10121c",
-        surface: "#0d0f17",
-        borderSubtle: "#22263a",
-        borderDashed: "#282d44",
+        canvas: "#0B0B10",
+        sidebar: "#11121A",
+        panel: "#14151F",
+        recessed: "#0E0F17",
+        surface: "#181A27",
+        borderSubtle: "#222436",
+        borderDashed: "#2B2E45",
         accent: {
-          DEFAULT: "#7c5cfc",
-          hover: "#6c5ce7",
-          soft: "#a78bfa",
+          DEFAULT: "#6D4AFF",
+          hover: "#5B38F0",
+          soft: "#9B82FF",
         },
-        emeraldBrand: "#10b981",
-        cyanBrand: "#06b6d4",
+        emeraldBrand: "#10B981",
+        cyanBrand: "#06B6D4",
       },
       fontFamily: {
         sans: [

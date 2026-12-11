@@ -5,6 +5,7 @@ import { DashboardPage } from "@/pages/DashboardPage";
 import { EditorPage } from "@/pages/EditorPage";
 import { BrollPage } from "@/pages/BrollPage";
 import { PreviewPage } from "@/pages/PreviewPage";
+import { SettingsPage } from "@/pages/SettingsPage";
 import { NotFoundPage } from "@/pages/NotFoundPage";
 import {
   useBrollWorkflow,
@@ -37,6 +38,7 @@ export function App() {
             <Route path="/editor" element={<ConnectedEditorPage />} />
             <Route path="/broll" element={<ConnectedBrollPage />} />
             <Route path="/preview" element={<ConnectedPreviewPage />} />
+            <Route path="/settings" element={<SettingsPage />} />
             <Route path="*" element={<NotFoundPage />} />
           </Route>
         </Routes>

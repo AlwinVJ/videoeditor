@@ -1,18 +1,18 @@
-import { useEffect, useState } from "react";
+import { useCallback, useEffect, useState } from "react";
 import { NavLink, Outlet, useLocation } from "react-router-dom";
 import {
-  Activity,
   Clapperboard,
-  Download,
   Film,
-  LayoutDashboard,
+  Home,
   Menu,
+  Moon,
   Play,
-  RotateCcw,
+  PlaySquare,
+  Settings,
   Sparkles,
+  Sun,
   X,
 } from "lucide-react";
-import { Button } from "@/components/common/Button";
 import { ErrorBoundary } from "@/components/common/ErrorBoundary";
 import { fetchBackendHealth } from "@/services/healthService";
 import { extractApiErrorMessage } from "@/services/apiClient";
@@ -20,15 +20,17 @@ import { useAppStore } from "@/store/useAppStore";
 import { cn } from "@/utils/cn";
 
 const NAV_ITEMS = [
-  { to: "/", label: "Dashboard", sub: "Overview & quick launch", icon: LayoutDashboard },
-  { to: "/editor", label: "Background & Effects", sub: "Segmentation & blur", icon: Clapperboard },
-  { to: "/broll", label: "AI B-roll", sub: "Transcribe & cutaway clips", icon: Sparkles },
-  { to: "/preview", label: "Preview & Export", sub: "Compare & download", icon: Download },
+  { to: "/", label: "Dashboard", icon: Home },
+  { to: "/editor", label: "Video Editor", icon: Clapperboard },
+  { to: "/broll", label: "AI B-roll", icon: Film },
+  { to: "/preview", label: "Preview", icon: PlaySquare },
+  { to: "/settings", label: "Settings", icon: Settings },
 ];
 
 export function AppLayout() {
   const [mobileOpen, setMobileOpen] = useState(false);
   const [healthLoading, setHealthLoading] = useState(true);
+  const [contrastMode, setContrastMode] = useState<"obsidian" | "slate">("obsidian");
   const location = useLocation();
   const {
     backendHealth,
@@ -38,7 +40,6 @@ export function AppLayout() {
     processingProgress,
     brollTranscriptionStatus,
     brollComposeStatus,
-    resetAll,
   } = useAppStore();
 
   useEffect(() => {
@@ -46,21 +47,37 @@ export function AppLayout() {
   }, [location.pathname]);
 
   useEffect(() => {
-    let cancelled = false;
-    const loadHealth = async () => {
+    document.documentElement.classList.toggle("studio-light", contrastMode === "slate");
+  }, [contrastMode]);
+
+  const checkHealth = useCallback(async () => {
+    setHealthLoading(true);
+    try {
+      const res = await fetchBackendHealth();
+      setBackendHealth(res, null);
+    } catch (err) {
+      setBackendHealth(null, extractApiErrorMessage(err));
+    } finally {
+      setHealthLoading(false);
+    }
+  }, [setBackendHealth]);
+
+  useEffect(() => {
+    let active = true;
+    const run = async () => {
       setHealthLoading(true);
       try {
         const res = await fetchBackendHealth();
-        if (!cancelled) setBackendHealth(res, null);
+        if (active) setBackendHealth(res, null);
       } catch (err) {
-        if (!cancelled) setBackendHealth(null, extractApiErrorMessage(err));
+        if (active) setBackendHealth(null, extractApiErrorMessage(err));
       } finally {
-        if (!cancelled) setHealthLoading(false);
+        if (active) setHealthLoading(false);
       }
     };
-    loadHealth();
+    run();
     return () => {
-      cancelled = true;
+      active = false;
     };
   }, [setBackendHealth]);
 
@@ -71,23 +88,20 @@ export function AppLayout() {
     brollComposeStatus === "processing";
 
   const sidebarContent = (
-    <div className="flex h-full flex-col justify-between px-4 py-6">
+    <div className="flex h-full flex-col justify-between px-4 py-5">
       <div className="space-y-6">
-        {/* Branding Header: AIdeo + Edit • Enhance • Add B-roll */}
-        <div className="flex items-center gap-3 px-1">
-          <div className="flex h-10 w-10 shrink-0 items-center justify-center rounded-xl bg-gradient-to-br from-[#7c5cfc] to-[#5b3ce6] text-white shadow-[0_4px_12px_rgba(124,92,252,0.35)]">
-            <Play className="h-4 w-4 fill-current" />
+        {/* Brand Lockup matching reference image */}
+        <div className="flex items-center gap-2.5 px-1.5">
+          <div className="flex h-8 w-8 shrink-0 items-center justify-center rounded-lg bg-gradient-to-br from-[#7C5CFC] to-[#5B38F0] text-white shadow-[0_3px_12px_rgba(109,74,255,0.4)]">
+            <Play className="h-3.5 w-3.5 fill-current" />
           </div>
           <div className="min-w-0">
-            <div className="text-lg font-bold leading-tight tracking-tight text-white">AIdeo</div>
-            <div className="mt-0.5 text-[11px] leading-snug text-[#8b90a7]">
-              Edit • Enhance • Add B-roll
-            </div>
+            <div className="text-lg font-bold tracking-tight text-white">AIdeo</div>
           </div>
         </div>
 
-        {/* Navigation Links */}
-        <nav aria-label="Primary navigation" className="space-y-1.5">
+        {/* Navigation Links matching reference */}
+        <nav aria-label="Primary navigation" className="space-y-1">
           {NAV_ITEMS.map((item) => {
             const Icon = item.icon;
             return (
@@ -97,10 +111,10 @@ export function AppLayout() {
                 end={item.to === "/"}
                 className={({ isActive }) =>
                   cn(
-                    "flex items-start gap-3 rounded-xl border px-3.5 py-2.5 transition-colors",
+                    "flex items-center gap-3 rounded-lg px-3 py-2.5 text-sm font-medium transition-all",
                     isActive
-                      ? "border-[#6c5ce7] bg-[#6c5ce7] text-white shadow-[0_4px_16px_rgba(108,92,231,0.35)]"
-                      : "border-transparent bg-transparent text-[#d8dbe9] hover:border-[#262b42] hover:bg-[#181b2a]"
+                      ? "bg-gradient-to-r from-[#6D4AFF] to-[#5B38F0] text-white shadow-[0_4px_14px_rgba(109,74,255,0.3)]"
+                      : "text-[#8D91A5] hover:bg-[#181A27] hover:text-[#E5E7EB]"
                   )
                 }
               >
@@ -108,21 +122,11 @@ export function AppLayout() {
                   <>
                     <Icon
                       className={cn(
-                        "mt-0.5 h-4 w-4 shrink-0",
-                        isActive ? "text-white" : "text-[#9aa0ba]"
+                        "h-4 w-4 shrink-0",
+                        isActive ? "text-white" : "text-[#7A7F99]"
                       )}
                     />
-                    <div className="min-w-0">
-                      <div className="text-sm font-medium leading-tight">{item.label}</div>
-                      <div
-                        className={cn(
-                          "mt-0.5 text-[11px] leading-tight",
-                          isActive ? "text-[#e0dcfc]" : "text-[#7b8098]"
-                        )}
-                      >
-                        {item.sub}
-                      </div>
-                    </div>
+                    <span className="truncate">{item.label}</span>
                   </>
                 )}
               </NavLink>
@@ -131,84 +135,107 @@ export function AppLayout() {
         </nav>
       </div>
 
-      {/* Bottom Controls & Engine Status */}
-      <div className="space-y-4">
-        <Button
-          variant="outline"
-          size="sm"
-          className="w-full"
-          disabled={isAnyProcessing}
-          onClick={resetAll}
-        >
-          <RotateCcw className="h-3.5 w-3.5" />
-          Reset Workspace
-        </Button>
-
-        <div className="rounded-xl border border-[#23273e] bg-[#161926] p-3.5">
-          <div className="flex items-center gap-2.5">
-            <div
+      {/* Bottom Studio Card + Status + Contrast Toggle */}
+      <div className="space-y-3">
+        <div className="rounded-xl border border-[#2A254B] bg-gradient-to-b from-[#1A1633] to-[#131320] px-3.5 py-4 text-center">
+          <div className="mx-auto mb-2 flex h-7 w-7 items-center justify-center rounded-lg bg-[#6D4AFF]/20 text-[#9B82FF]">
+            <Sparkles className="h-3.5 w-3.5" />
+          </div>
+          <div className="text-xs font-semibold text-white">Edit Smarter</div>
+          <div className="text-[11px] text-[#8D91A5]">Create Better</div>
+          <div className="mt-2.5 flex items-center justify-center gap-1.5 border-t border-[#262344] pt-2 text-[10px]">
+            <span
               className={cn(
-                "flex h-6 w-6 shrink-0 items-center justify-center rounded-full border text-xs",
+                "h-1.5 w-1.5 rounded-full",
                 isAnyProcessing
-                  ? "border-[#7c5cfc]/40 bg-[#7c5cfc]/20 text-[#a78bfa]"
-                  : backendHealthError
-                    ? "border-amber-500/40 bg-amber-500/20 text-amber-400"
-                    : "border-[#10b981]/40 bg-[#10b981]/20 text-[#10b981]"
+                  ? "animate-pulse bg-[#7C5CFC]"
+                  : healthLoading
+                    ? "bg-amber-400"
+                    : backendHealth?.services
+                      ? "bg-[#10B981]"
+                      : "bg-red-400"
+              )}
+            />
+            <span className="text-[#9EA3B8]">
+              {isAnyProcessing
+                ? `Processing (${processingProgress}%)`
+                : healthLoading
+                  ? "Connecting..."
+                  : backendHealth?.services
+                    ? "Engine Ready"
+                    : "Backend Offline"}
+            </span>
+          </div>
+        </div>
+
+        {/* Bottom Surface Contrast Switcher matching reference pill */}
+        <div className="flex items-center justify-between px-1">
+          <div
+            role="group"
+            aria-label="Studio surface contrast"
+            className="inline-flex items-center rounded-lg border border-[#222436] bg-[#161722] p-0.5"
+          >
+            <button
+              type="button"
+              aria-label="Slate studio contrast"
+              onClick={() => setContrastMode("slate")}
+              className={cn(
+                "rounded-md p-1.5 transition-colors",
+                contrastMode === "slate"
+                  ? "bg-[#23263B] text-white"
+                  : "text-[#6B7088] hover:text-[#D1D5DB]"
               )}
             >
-              <Activity className="h-3.5 w-3.5" />
-            </div>
-            <div className="min-w-0">
-              <div className="text-xs font-semibold text-white">
-                {isAnyProcessing
-                  ? `Processing (${processingProgress}%)`
-                  : healthLoading
-                    ? "Connecting..."
-                    : backendHealth?.services
-                      ? "Engine Ready"
-                      : "Backend Offline"}
-              </div>
-              <div className="truncate text-[11px] text-[#8b90a7]">
-                {backendHealth?.services
-                  ? `FFmpeg ${backendHealth.services.ffmpeg_available ? "OK" : "Missing"} • B2 ${
-                      backendHealth.services.storage_configured ? "Ready" : "Unconfigured"
-                    }`
-                  : healthLoading
-                    ? "Checking API status"
-                    : backendHealthError
-                      ? "Check VITE_API_BASE_URL"
-                      : "Backend unavailable"}
-              </div>
-            </div>
+              <Sun className="h-3.5 w-3.5" />
+            </button>
+            <button
+              type="button"
+              aria-label="Obsidian studio contrast"
+              onClick={() => setContrastMode("obsidian")}
+              className={cn(
+                "rounded-md p-1.5 transition-colors",
+                contrastMode === "obsidian"
+                  ? "bg-[#23263B] text-white"
+                  : "text-[#6B7088] hover:text-[#D1D5DB]"
+              )}
+            >
+              <Moon className="h-3.5 w-3.5" />
+            </button>
           </div>
+
+          <button
+            type="button"
+            onClick={checkHealth}
+            className="text-[11px] text-[#7A7F99] transition-colors hover:text-[#D1D5DB]"
+            title={backendHealthError || "Refresh backend status"}
+          >
+            {backendHealthError ? "Retry API" : "API v2"}
+          </button>
         </div>
       </div>
     </div>
   );
 
   return (
-    <div className="min-h-screen bg-[#0b0d14] text-[#f1f2f6] lg:flex">
-      {/* Desktop Fixed Sidebar */}
-      <aside className="hidden w-[280px] shrink-0 border-r border-[#1f2336] bg-[#10121c] lg:sticky lg:top-0 lg:block lg:h-screen">
+    <div className="min-h-screen bg-[#0B0B10] text-[#F1F2F6] lg:flex">
+      {/* Desktop Sidebar */}
+      <aside className="hidden w-60 shrink-0 border-r border-[#1E202E] bg-[#11121A] lg:sticky lg:top-0 lg:block lg:h-screen">
         {sidebarContent}
       </aside>
 
-      {/* Mobile Topbar */}
-      <header className="flex items-center justify-between border-b border-[#1f2336] bg-[#10121c] px-4 py-3 lg:hidden">
+      {/* Mobile Header */}
+      <header className="flex items-center justify-between border-b border-[#1E202E] bg-[#11121A] px-4 py-3 lg:hidden">
         <div className="flex items-center gap-2.5">
-          <div className="flex h-8 w-8 items-center justify-center rounded-lg bg-[#7c5cfc] text-white">
-            <Film className="h-4 w-4" />
+          <div className="flex h-7 w-7 items-center justify-center rounded-lg bg-gradient-to-br from-[#7C5CFC] to-[#5B38F0] text-white">
+            <Play className="h-3.5 w-3.5 fill-current" />
           </div>
-          <div>
-            <div className="text-sm font-bold leading-none text-white">AIdeo</div>
-            <div className="text-[10px] text-[#8b90a7]">Edit • Enhance • Add B-roll</div>
-          </div>
+          <span className="text-base font-bold text-white">AIdeo</span>
         </div>
         <button
           type="button"
           aria-label="Toggle navigation menu"
           onClick={() => setMobileOpen((v) => !v)}
-          className="rounded-lg border border-[#282d44] bg-[#141622] p-2 text-[#d1d5db]"
+          className="rounded-lg border border-[#26293D] bg-[#161722] p-2 text-[#D1D5DB]"
         >
           {mobileOpen ? <X className="h-5 w-5" /> : <Menu className="h-5 w-5" />}
         </button>
@@ -216,9 +243,12 @@ export function AppLayout() {
 
       {/* Mobile Drawer */}
       {mobileOpen && (
-        <div className="fixed inset-0 z-50 bg-black/70 lg:hidden" onClick={() => setMobileOpen(false)}>
+        <div
+          className="fixed inset-0 z-50 bg-black/75 lg:hidden"
+          onClick={() => setMobileOpen(false)}
+        >
           <div
-            className="h-full w-72 border-r border-[#1f2336] bg-[#10121c]"
+            className="h-full w-64 border-r border-[#1E202E] bg-[#11121A]"
             onClick={(e) => e.stopPropagation()}
           >
             {sidebarContent}
@@ -226,14 +256,31 @@ export function AppLayout() {
         </div>
       )}
 
-      {/* Main Content Workspace */}
-      <main className="min-w-0 flex-1 px-4 py-6 sm:px-8 lg:px-10 lg:py-8">
-        <div className="mx-auto max-w-7xl">
-          <ErrorBoundary fallbackTitle="Workspace Rendering Error">
-            <Outlet />
-          </ErrorBoundary>
+      {/* Main Content Stage */}
+      <div className="flex min-w-0 flex-1 flex-col">
+        {/* Top utility bar with studio badge */}
+        <div className="hidden items-center justify-end px-8 pt-5 lg:flex">
+          <NavLink
+            to="/settings"
+            title={
+              backendHealth?.services
+                ? "AIdeo Engine Ready — View Settings"
+                : backendHealthError || "View Settings & Connection"
+            }
+            className="flex h-8 w-8 items-center justify-center rounded-full bg-[#5B38F0] text-xs font-bold text-white shadow-[0_2px_10px_rgba(91,56,240,0.4)] transition-transform hover:scale-105"
+          >
+            A
+          </NavLink>
         </div>
-      </main>
+
+        <main className="min-w-0 flex-1 px-4 py-5 sm:px-8 lg:px-10 lg:pb-10 lg:pt-3">
+          <div className="mx-auto max-w-6xl">
+            <ErrorBoundary fallbackTitle="Workspace Rendering Error">
+              <Outlet />
+            </ErrorBoundary>
+          </div>
+        </main>
+      </div>
     </div>
   );
 }

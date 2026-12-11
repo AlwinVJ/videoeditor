@@ -7,6 +7,7 @@ import { DashboardPage } from "@/pages/DashboardPage";
 import { EditorPage } from "@/pages/EditorPage";
 import { BrollPage } from "@/pages/BrollPage";
 import { PreviewPage } from "@/pages/PreviewPage";
+import { SettingsPage } from "@/pages/SettingsPage";
 import { ErrorBoundary } from "@/components/common/ErrorBoundary";
 import { NotFoundPage } from "@/pages/NotFoundPage";
 import { isValidHealthResponse } from "@/services/healthService";
@@ -49,6 +50,7 @@ describe("AIdeo Frontend Application", () => {
             <Route path="/editor" element={<EditorPage handlers={extraProps?.editorHandlers} />} />
             <Route path="/broll" element={<BrollPage />} />
             <Route path="/preview" element={<PreviewPage handlers={extraProps?.previewHandlers} />} />
+            <Route path="/settings" element={<SettingsPage />} />
           </Route>
         </Routes>
       </MemoryRouter>
@@ -59,27 +61,29 @@ describe("AIdeo Frontend Application", () => {
     renderWithRouter("/");
 
     expect(screen.getAllByText("AIdeo").length).toBeGreaterThanOrEqual(2);
-    expect(screen.getAllByText("Edit • Enhance • Add B-roll").length).toBeGreaterThanOrEqual(1);
+    expect(screen.getByText("Edit. Enhance. Create.")).toBeInTheDocument();
     expect(screen.getByText("AI-Powered Video Editing Application")).toBeInTheDocument();
-    expect(screen.getByText("Video Editor")).toBeInTheDocument();
-    expect(screen.getByText("AI B-roll Workspace")).toBeInTheDocument();
+    expect(screen.getByText("Background Removal")).toBeInTheDocument();
+    expect(screen.getByText("Start Editing")).toBeInTheDocument();
 
     await waitFor(() => {
       expect(screen.getByText("Engine Ready")).toBeInTheDocument();
     });
   });
 
-  it("navigates between Dashboard, Editor, and AI B-roll pages", async () => {
+  it("navigates between Dashboard, Editor, AI B-roll, and Settings pages", async () => {
     renderWithRouter("/");
 
-    fireEvent.click(screen.getByText("Open Editor"));
+    fireEvent.click(screen.getByText("Start Editing"));
     expect(screen.getByText("Upload Video")).toBeInTheDocument();
     expect(screen.getByText("Edit Settings")).toBeInTheDocument();
 
-    fireEvent.click(screen.getByText("AI B-roll"));
+    fireEvent.click(screen.getByText("AI B-roll", { selector: "nav span" }));
     expect(screen.getByText("AI B-roll Editor")).toBeInTheDocument();
     expect(screen.getByText("Video Transcription")).toBeInTheDocument();
-    expect(screen.getByText("Manual Stock Footage Search")).toBeInTheDocument();
+
+    fireEvent.click(screen.getByText("Settings", { selector: "nav span" }));
+    expect(screen.getByText("Backend Services")).toBeInTheDocument();
   });
 
   it("handles video upload, effect settings, processing status, and preview/download", async () => {
@@ -201,7 +205,7 @@ describe("AIdeo Frontend Application", () => {
       expect(screen.getByText("Backend Offline")).toBeInTheDocument();
       expect(screen.getByText("Backend API Unreachable")).toBeInTheDocument();
     });
-    expect(screen.getByText("Video Editor")).toBeInTheDocument();
+    expect(screen.getByText("Start Editing")).toBeInTheDocument();
   });
 
   it("catches uncaught child errors in ErrorBoundary instead of showing blank screen", () => {

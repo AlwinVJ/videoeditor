@@ -5,26 +5,30 @@
 @layer base {
   html,
   body {
-    background-color: #0b0d14;
+    background-color: #0b0b10;
     color: #f1f2f6;
+    font-feature-settings: "cv02", "cv03", "cv04", "cv11";
   }
 
-  /* Custom subtle dark scrollbar */
+  html.studio-light body {
+    background-color: #131520;
+  }
+
   ::-webkit-scrollbar {
     width: 6px;
     height: 6px;
   }
 
   ::-webkit-scrollbar-track {
-    background: #0d0f17;
+    background: #0e0f17;
   }
 
   ::-webkit-scrollbar-thumb {
-    background: #282d44;
+    background: #282b42;
     border-radius: 9999px;
   }
 
   ::-webkit-scrollbar-thumb:hover {
-    background: #3b4263;
+    background: #3d4266;
   }
 }
