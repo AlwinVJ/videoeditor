@@ -28,9 +28,10 @@ AIdeo combines real-time human background segmentation with automated AI B-roll 
 - **Step 4 – Manual Stock Footage Search:** Independent custom query search with persistent multi-clip selection across searches and distinct `[MANUAL]` vs. `[SUGGESTED]` labeling.
 - **Step 5 – B-roll Placement & Timeline:** Interactive combined timeline overview, per-clip start/end timestamp adjustments with automatic overlap partitioning, and FFmpeg cutaway rendering.
 
-### Preview & Export Workspace (`/preview`)
-- Original vs. Processed comparison or Processed Only playback over short-lived presigned B2 stream URLs (with automatic URL refresh support).
+### Preview & Settings Workspaces (`/preview`, `/settings`)
+- Side-by-side Original vs. Processed comparison or single-player focus over short-lived presigned B2 stream URLs (with automatic URL refresh support).
 - Video metadata breakdown (resolution, duration, FPS, file size, H.264/AAC codec) and clean download filenames (e.g., `processed_Module_24.mp4`).
+- Settings & Diagnostics page (`/settings`) displaying live backend service readiness, processing limits, studio contrast toggle, and workspace reset.
 
 ---
 

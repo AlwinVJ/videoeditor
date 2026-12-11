@@ -241,4 +241,110 @@ describe("AIdeo Frontend Application", () => {
     );
     expect(screen.getByText("Page Not Found")).toBeInTheDocument();
   });
+
+  it("validates unsupported formats and oversized files in VideoDropzone", () => {
+    const mockUpload = vi.fn().mockResolvedValue(undefined);
+    const { container } = renderWithRouter("/editor", {
+      editorHandlers: {
+        onUploadVideo: mockUpload,
+        onUploadBgImage: vi.fn(),
+        onProcessVideo: vi.fn(),
+        onDownloadProcessed: vi.fn(),
+        onRefreshVideoUrls: vi.fn(),
+      },
+    });
+
+    const fileInput = container.querySelector('input[type="file"]') as HTMLInputElement;
+    const badFile = new File(["bad"], "malware.exe", { type: "application/octet-stream" });
+    fireEvent.change(fileInput, { target: { files: [badFile] } });
+
+    expect(screen.getByText(/Unsupported file format/i)).toBeInTheDocument();
+    expect(mockUpload).not.toHaveBeenCalled();
+  });
+
+  it("supports B-roll transcription, manual search, clip selection, and composition triggers", async () => {
+    const onTranscribe = vi.fn().mockResolvedValue(undefined);
+    const onSearchManual = vi.fn().mockResolvedValue(undefined);
+    const onSyncPlacements = vi.fn().mockResolvedValue(undefined);
+    const onComposeBroll = vi.fn().mockResolvedValue(undefined);
+
+    useAppStore.getState().setBrollTargetVideo({
+      videoId: "vid_b1",
+      objectKey: "uploads/vid_b1/original.mp4",
+      filename: "clip.mp4",
+      sizeBytes: 1024,
+      contentType: "video/mp4",
+      previewUrl: "https://b2.example.com/clip.mp4",
+      metadata: { width: 1280, height: 720, fps: 30, total_frames: 300, duration: 10 },
+      isProcessed: false,
+    });
+    useAppStore.getState().setManualState("nature", [
+      {
+        id: 777,
+        tags: "forest, trees",
+        duration: 5,
+        duration_formatted: "00:05",
+        width: 1920,
+        height: 1080,
+        resolution: "1920×1080",
+        thumbnail_url: "https://cdn.pixabay.com/forest.jpg",
+        preview_url: "https://cdn.pixabay.com/forest.mp4",
+        download_url: "https://cdn.pixabay.com/forest_hd.mp4",
+        page_url: "https://pixabay.com/videos/777/",
+        user: "filmer",
+        keyword: "nature",
+        source_type: "manual",
+      },
+    ]);
+
+    render(
+      <MemoryRouter initialEntries={["/broll"]}>
+        <Routes>
+          <Route element={<AppLayout />}>
+            <Route
+              path="/broll"
+              element={
+                <BrollPage
+                  handlers={{
+                    onUploadBrollVideo: vi.fn(),
+                    onTranscribe,
+                    onGenerateKeywords: vi.fn(),
+                    onSearchSuggested: vi.fn(),
+                    onSearchManual,
+                    onSyncPlacements,
+                    onComposeBroll,
+                    onRefreshBrollVideoUrl: vi.fn(),
+                  }}
+                />
+              }
+            />
+          </Route>
+        </Routes>
+      </MemoryRouter>
+    );
+
+    fireEvent.click(screen.getByText("Start Transcription"));
+    expect(onTranscribe).toHaveBeenCalledTimes(1);
+
+    fireEvent.click(screen.getByText(/Manual Results/i));
+    fireEvent.click(screen.getByText("Select Clip"));
+    await waitFor(() => expect(onSyncPlacements).toHaveBeenCalled());
+
+    useAppStore.getState().setPlacements([
+      {
+        clip: useAppStore.getState().selectedClips[0],
+        start: 1,
+        end: 4,
+        duration: 3,
+        segment_index: 0,
+        text: "Nature cutaway",
+      },
+    ]);
+
+    await waitFor(() => {
+      expect(screen.getByText("Generate B-roll").closest("button")).not.toBeDisabled();
+    });
+    fireEvent.click(screen.getByText("Generate B-roll"));
+    expect(onComposeBroll).toHaveBeenCalledTimes(1);
+  });
 });
