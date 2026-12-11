@@ -1,5 +1,5 @@
-import { useState } from "react";
-import { RefreshCw, VideoOff } from "lucide-react";
+import { useEffect, useState } from "react";
+import { RefreshCw, Video, VideoOff } from "lucide-react";
 import { Button } from "@/components/common/Button";
 
 interface VideoPlayerProps {
@@ -14,18 +14,23 @@ export function VideoPlayer({
   src,
   label,
   accent = "muted",
-  emptyMessage = "No video available.",
+  emptyMessage = "Upload a video to start previewing.",
   onRefreshUrl,
 }: VideoPlayerProps) {
   const [hasError, setHasError] = useState(false);
   const [isRefreshing, setIsRefreshing] = useState(false);
 
+  // Reset error state automatically when URL changes
+  useEffect(() => {
+    setHasError(false);
+  }, [src]);
+
   const labelColor =
     accent === "violet"
-      ? "text-[#a78bfa]"
+      ? "text-[#9B82FF]"
       : accent === "emerald"
-        ? "text-[#34d399]"
-        : "text-[#9ca3af]";
+        ? "text-[#10B981]"
+        : "text-[#8D91A5]";
 
   const handleRefresh = async () => {
     if (!onRefreshUrl) return;
@@ -42,7 +47,7 @@ export function VideoPlayer({
     <div className="space-y-2">
       {label && <div className={`text-xs font-semibold ${labelColor}`}>{label}</div>}
       {src && !hasError ? (
-        <div className="overflow-hidden rounded-xl border border-[#22263a] bg-[#090b10]">
+        <div className="overflow-hidden rounded-xl border border-[#222436] bg-[#090A0F]">
           <video
             key={src}
             src={src}
@@ -54,10 +59,10 @@ export function VideoPlayer({
           />
         </div>
       ) : hasError ? (
-        <div className="flex aspect-video flex-col items-center justify-center gap-2 rounded-xl border border-dashed border-[#282d44] bg-[#10121c] p-4 text-center">
-          <VideoOff className="h-6 w-6 text-[#9ca3af]" />
-          <p className="text-xs text-[#9ca3af]">
-            Video stream could not load or presigned URL expired.
+        <div className="flex aspect-video flex-col items-center justify-center gap-2.5 rounded-xl border border-dashed border-[#2B2E45] bg-[#0E0F17] p-6 text-center">
+          <VideoOff className="h-7 w-7 text-[#8D91A5]" />
+          <p className="max-w-xs text-xs text-[#8D91A5]">
+            Video stream could not load or the short-lived Backblaze B2 URL expired.
           </p>
           {onRefreshUrl && (
             <Button variant="outline" size="sm" onClick={handleRefresh} disabled={isRefreshing}>
@@ -67,8 +72,9 @@ export function VideoPlayer({
           )}
         </div>
       ) : (
-        <div className="flex aspect-video items-center justify-center rounded-xl border border-dashed border-[#282d44] bg-[#10121c] p-4 text-center text-xs text-[#6b7280]">
-          {emptyMessage}
+        <div className="flex aspect-video flex-col items-center justify-center gap-2 rounded-xl border border-dashed border-[#2B2E45] bg-[#0E0F17] p-6 text-center">
+          <Video className="h-7 w-7 text-[#4B506B]" />
+          <span className="text-xs text-[#7A7F99]">{emptyMessage}</span>
         </div>
       )}
     </div>
