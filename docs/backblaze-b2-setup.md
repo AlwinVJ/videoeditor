@@ -21,9 +21,11 @@ AIdeo uses **Backblaze B2** via its S3-compatible API (`boto3`) with a **private
 
 > Never expose these keys in `frontend/.env` or commit them to Git.
 
-## 3. Configure Bucket CORS Rules for Direct Browser Uploads
+## 3. Configure Bucket CORS Rules for Direct Browser & Multipart Uploads
 
-Because the React frontend uploads video files directly to Backblaze B2 via presigned `PUT` URLs (`axios.put`), configure **B2 CORS Rules** on your bucket so browser `PUT` and `<video>` playback `GET`/`HEAD` requests succeed.
+Because the React frontend uploads videos directly to Backblaze B2 via presigned `PUT` URLs (`axios.put`) — including S3-compatible **multipart uploads up to 1 GB (`1,073,741,824` bytes)** in 16 MiB chunks — configure **B2 CORS Rules** on your bucket so browser `PUT`, `UploadPart`, and `<video>` playback `GET`/`HEAD` requests succeed.
+
+**Critical for Multipart Uploads:** `exposeHeaders` **must** include `ETag`. Without `ETag` exposed in the CORS response headers, the browser cannot read part ETags to finalize `/api/uploads/multipart/complete`.
 
 In the Backblaze B2 Bucket Settings -> **CORS Rules** (S3-compatible API rules):
 

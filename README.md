@@ -248,7 +248,9 @@ See [docs/backblaze-b2-setup.md](docs/backblaze-b2-setup.md) for step-by-step in
 | `B2_SECRET_ACCESS_KEY` | Scoped B2 Application Key | `your_b2_secret_access_key` |
 | `GROQ_API_KEY` | Groq API key for Whisper & LLM | `your_groq_api_key` |
 | `PIXABAY_API_KEY` | Pixabay API key for stock video search | `your_pixabay_api_key` |
-| `MAX_UPLOAD_SIZE_MB` | Maximum allowed upload size in MB | `250` |
+| `MAX_UPLOAD_SIZE_MB` | Maximum allowed upload size in MB (`1024` = 1 GB) | `1024` |
+| `MULTIPART_THRESHOLD_MB` | File size threshold for B2 multipart uploads in MB | `16` |
+| `MULTIPART_PART_SIZE_MB` | Chunk size per B2 multipart `UploadPart` in MB | `16` |
 | `MAX_CONCURRENT_JOBS` | Maximum concurrent background processing workers | `2` (use `1` on Render Free) |
 | `PRESIGNED_URL_EXPIRY_SECONDS` | Expiration window for presigned PUT/GET URLs | `900` |
 | `MAX_VIDEO_DURATION_SECONDS` | Maximum allowed input video duration | `600` |
@@ -259,9 +261,14 @@ See [docs/backblaze-b2-setup.md](docs/backblaze-b2-setup.md) for step-by-step in
 
 | Method | Endpoint | Purpose |
 |---|---|---|
-| `GET` | `/api/health` | Service health, dependency readiness, and resource limits |
-| `POST` | `/api/uploads/presign` | Generate short-lived B2 presigned PUT URL |
+| `GET` | `/api/health` | Service health, dependency diagnostics, FFmpeg version, and limits |
+| `GET` | `/api/config/limits` | Authoritative upload size, duration, and multipart configuration |
+| `POST` | `/api/uploads/presign` | Generate short-lived B2 presigned PUT URL (small files / images) |
 | `POST` | `/api/uploads/complete` | Verify uploaded object via B2 `head_object` & register metadata |
+| `POST` | `/api/uploads/multipart/init` | Initialize S3-compatible B2 multipart upload (videos > 16 MB, up to 1 GB) |
+| `POST` | `/api/uploads/multipart/presign-part` | Generate short-lived presigned `upload_part` URL for retryable chunk upload |
+| `POST` | `/api/uploads/multipart/complete` | Complete multipart upload & validate assembled object size/container/duration |
+| `POST` | `/api/uploads/multipart/abort` | Abort cancelled or failed multipart upload session in Backblaze B2 |
 | `POST` | `/api/processing/start` | Queue asynchronous background segmentation/effect job |
 | `GET` | `/api/processing/{job_id}` | Poll background processing status and real frame progress |
 | `GET` | `/api/videos/{video_id}` | Fetch video metadata and short-lived presigned preview URL |
