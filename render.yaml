@@ -1,20 +1,15 @@
 services:
   - type: web
     name: aideo-backend
-    runtime: python
+    runtime: docker
     rootDir: backend
+    dockerfilePath: ./Dockerfile
     plan: free
-    buildCommand: pip install -r requirements.txt && python -c "import imageio_ffmpeg; print(imageio_ffmpeg.get_ffmpeg_exe())"
-    startCommand: uvicorn main:app --host 0.0.0.0 --port $PORT --limit-concurrency 20
     healthCheckPath: /api/health
     autoDeploy: true
     envVars:
-      - key: PYTHON_VERSION
-        value: 3.11.12
       - key: APP_ENV
         value: production
-      - key: LOG_LEVEL
-        value: INFO
       - key: FRONTEND_ORIGIN
         sync: false
       - key: B2_ENDPOINT_URL
@@ -32,10 +27,14 @@ services:
       - key: PIXABAY_API_KEY
         sync: false
       - key: MAX_UPLOAD_SIZE_MB
-        value: "250"
+        value: "1024"
       - key: MAX_CONCURRENT_JOBS
         value: "1"
       - key: PRESIGNED_URL_EXPIRY_SECONDS
         value: "900"
       - key: MAX_VIDEO_DURATION_SECONDS
         value: "600"
+      - key: MULTIPART_THRESHOLD_MB
+        value: "16"
+      - key: MULTIPART_PART_SIZE_MB
+        value: "16"

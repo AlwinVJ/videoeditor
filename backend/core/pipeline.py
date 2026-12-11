@@ -10,8 +10,8 @@ import urllib.parse
 import urllib.request
 
 import cv2
-import imageio_ffmpeg as ffmpeg
 
+from core.audio import get_ffmpeg_executable
 from core.utils import generate_safe_filename, safe_unlink
 from core.video_io import compute_target_resolution, get_video_metadata
 
@@ -320,7 +320,7 @@ def compose_broll_video(
     if progress_callback:
         progress_callback(0.40, "Building video timeline and FFmpeg filter graph...")
 
-    ffmpeg_exe = ffmpeg.get_ffmpeg_exe()
+    ffmpeg_exe = get_ffmpeg_executable()
 
     # Build FFmpeg command inputs
     cmd = [

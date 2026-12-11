@@ -13,6 +13,7 @@ from fastapi import APIRouter, Depends, Query
 
 from api.dependencies import get_app_settings, get_storage_service
 from config.settings import Settings
+from core.audio import get_ffmpeg_executable
 from schemas.common import (
     HealthResponse,
     ResourceLimits,
@@ -29,19 +30,11 @@ def _utc_now_iso() -> str:
 
 
 def _detect_ffmpeg_executable() -> Optional[str]:
-    """Locate FFmpeg binary via PATH first, falling back to imageio-ffmpeg."""
-    system_ffmpeg = shutil.which("ffmpeg")
-    if system_ffmpeg:
-        return system_ffmpeg
+    """Locate FFmpeg binary via shared core audio helper."""
     try:
-        import imageio_ffmpeg
-
-        exe = imageio_ffmpeg.get_ffmpeg_exe()
-        if exe and os.path.exists(exe):
-            return exe
-    except Exception:
-        pass
-    return None
+        return get_ffmpeg_executable()
+    except RuntimeError:
+        return None
 
 
 def _check_ffmpeg() -> ServiceDiagnostic:

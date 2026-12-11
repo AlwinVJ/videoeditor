@@ -1,6 +1,31 @@
+import os
+import shutil
 import subprocess
 from pathlib import Path
-import imageio_ffmpeg as ffmpeg
+
+
+def get_ffmpeg_executable() -> str:
+    """
+    Resolve a working FFmpeg binary path.
+    Prefers system FFmpeg on PATH (e.g., Render Docker / OS package) and falls
+    back to the bundled imageio-ffmpeg executable for local development.
+    """
+    system_ffmpeg = shutil.which("ffmpeg")
+    if system_ffmpeg:
+        return system_ffmpeg
+    try:
+        import imageio_ffmpeg as ffmpeg
+
+        bundled_ffmpeg = ffmpeg.get_ffmpeg_exe()
+        if bundled_ffmpeg and os.path.exists(bundled_ffmpeg):
+            return bundled_ffmpeg
+    except Exception as exc:
+        raise RuntimeError(
+            "FFmpeg executable is unavailable. Install FFmpeg on system PATH or ensure imageio-ffmpeg is installed."
+        ) from exc
+    raise RuntimeError(
+        "FFmpeg executable is unavailable. Install FFmpeg on system PATH or ensure imageio-ffmpeg is installed."
+    )
 
 
 def create_ffmpeg_pipe_process(
@@ -16,7 +41,7 @@ def create_ffmpeg_pipe_process(
     Configured with ultrafast preset, fastdecode tuning, faststart index,
     and a 2-thread ceiling to minimize CPU usage on constrained containers.
     """
-    ffmpeg_path = ffmpeg.get_ffmpeg_exe()
+    ffmpeg_path = get_ffmpeg_executable()
     final_output = Path(final_output)
     final_output.parent.mkdir(parents=True, exist_ok=True)
 
@@ -57,7 +82,7 @@ def merge_audio(original_video, processed_video, final_output, timeout=180):
     """
     Fallback helper to multiplex original audio onto a processed video file.
     """
-    ffmpeg_path = ffmpeg.get_ffmpeg_exe()
+    ffmpeg_path = get_ffmpeg_executable()
     final_output = Path(final_output)
     final_output.parent.mkdir(parents=True, exist_ok=True)
 
@@ -105,7 +130,7 @@ def has_audio_stream(video_path: Path) -> bool:
     Check if a video file has at least one audio stream using an FFmpeg probe.
     Returns True if an audio stream is detected, False otherwise.
     """
-    ffmpeg_path = ffmpeg.get_ffmpeg_exe()
+    ffmpeg_path = get_ffmpeg_executable()
     try:
         proc = subprocess.run(
             [ffmpeg_path, "-hide_banner", "-i", str(video_path)],
@@ -140,7 +165,7 @@ def extract_audio_for_transcription(
     if not has_audio_stream(video_path):
         raise ValueError("The selected video does not contain an audio track to transcribe.")
 
-    ffmpeg_path = ffmpeg.get_ffmpeg_exe()
+    ffmpeg_path = get_ffmpeg_executable()
     command = [
         ffmpeg_path,
         "-y",
