@@ -87,6 +87,26 @@ class BrollComposeRequest(BaseModel):
     placements: List[BrollPlacementItem] = Field(..., min_length=1)
 
 
+class CalculatePlacementsRequest(BaseModel):
+    clips: List[Dict[str, Any]] = Field(..., min_length=1)
+    transcript: Optional[List[TranscriptSegment]] = None
+    video_duration: float = Field(default=0.0, ge=0.0)
+
+
+class CalculatedPlacementItem(BaseModel):
+    clip: Dict[str, Any]
+    start: float
+    end: float
+    duration: float
+    segment_index: int = 0
+    text: str = ""
+    match: Optional[Dict[str, Any]] = None
+
+
+class CalculatePlacementsResponse(BaseModel):
+    placements: List[CalculatedPlacementItem] = Field(default_factory=list)
+
+
 class BrollJobStatusResponse(BaseModel):
     job_id: str
     job_type: str
