@@ -44,10 +44,12 @@ class Settings(BaseSettings):
     PIXABAY_API_KEY: Optional[str] = Field(default=None)
 
     # Processing & Upload Safety Limits
-    MAX_UPLOAD_SIZE_MB: int = Field(default=250, ge=1, le=2048)
+    MAX_UPLOAD_SIZE_MB: int = Field(default=1024, ge=1, le=2048)
     MAX_CONCURRENT_JOBS: int = Field(default=2, ge=1, le=16)
     PRESIGNED_URL_EXPIRY_SECONDS: int = Field(default=900, ge=60, le=86400)
     MAX_VIDEO_DURATION_SECONDS: float = Field(default=600.0, ge=5.0, le=3600.0)
+    MULTIPART_THRESHOLD_MB: int = Field(default=16, ge=5, le=128)
+    MULTIPART_PART_SIZE_MB: int = Field(default=16, ge=5, le=128)
 
     # Local ephemeral scratch space (never permanent storage)
     TEMP_DIR: Path = Field(default=BACKEND_DIR / "temp")
@@ -73,6 +75,22 @@ class Settings(BaseSettings):
     @property
     def max_upload_size_bytes(self) -> int:
         return self.MAX_UPLOAD_SIZE_MB * 1024 * 1024
+
+    @property
+    def max_upload_size_display(self) -> str:
+        if self.MAX_UPLOAD_SIZE_MB >= 1024 and self.MAX_UPLOAD_SIZE_MB % 1024 == 0:
+            return f"{self.MAX_UPLOAD_SIZE_MB // 1024} GB"
+        if self.MAX_UPLOAD_SIZE_MB >= 1024:
+            return f"{self.MAX_UPLOAD_SIZE_MB / 1024:.2f} GB"
+        return f"{self.MAX_UPLOAD_SIZE_MB} MB"
+
+    @property
+    def multipart_threshold_bytes(self) -> int:
+        return self.MULTIPART_THRESHOLD_MB * 1024 * 1024
+
+    @property
+    def multipart_part_size_bytes(self) -> int:
+        return self.MULTIPART_PART_SIZE_MB * 1024 * 1024
 
     @property
     def cors_origins(self) -> List[str]:

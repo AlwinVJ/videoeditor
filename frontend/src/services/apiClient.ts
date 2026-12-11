@@ -3,11 +3,13 @@ import axios, { AxiosError } from "axios";
 const rawBaseUrl = import.meta.env.VITE_API_BASE_URL as string | undefined;
 
 export function getApiBaseUrl(): string {
-  return (rawBaseUrl || "").trim().replace(/\/+$/, "");
+  const cleaned = (rawBaseUrl || "").trim().replace(/\/+$/, "");
+  return cleaned.endsWith("/api") ? cleaned.slice(0, -4) : cleaned;
 }
 
 export function isApiBaseConfigured(): boolean {
-  return getApiBaseUrl().length > 0;
+  const base = getApiBaseUrl();
+  return base.startsWith("http://") || base.startsWith("https://");
 }
 
 export const apiClient = axios.create({
