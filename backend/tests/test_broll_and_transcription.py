@@ -1,0 +1,119 @@
+import time
+from unittest.mock import patch
+
+from services.video_service import VideoRecord
+
+
+def test_transcription_keywords_stock_and_compose_pipeline(test_context):
+    client = test_context["client"]
+    objects = test_context["objects"]
+    video_svc = test_context["video_svc"]
+    settings = test_context["settings"]
+    sample_video = test_context["sample_video"]
+
+    key = "uploads/vid_broll/original.mp4"
+    objects[key] = {
+        "size": sample_video.stat().st_size,
+        "content_type": "video/mp4",
+        "local_fixture": str(sample_video),
+    }
+    video_svc.save_record(
+        VideoRecord(
+            video_id="vid_broll",
+            object_key=key,
+            filename="sample.mp4",
+            download_filename="sample.mp4",
+            content_type="video/mp4",
+            size_bytes=sample_video.stat().st_size,
+        )
+    )
+
+    mock_segments = [
+        {"start": 0.0, "end": 1.2, "text": "Typing on a laptop in a modern office."}
+    ]
+
+    with patch("services.transcription_service.transcribe_video", return_value=mock_segments):
+        tr_start = client.post("/api/broll/transcribe", json={"video_id": "vid_broll"})
+        assert tr_start.status_code == 202
+        tr_job_id = tr_start.json()["job_id"]
+
+        tr_status = None
+        for _ in range(30):
+            tr_status = client.get(f"/api/broll/{tr_job_id}").json()
+            if tr_status["status"] in ("completed", "failed"):
+                break
+            time.sleep(0.1)
+
+    assert tr_status["status"] == "completed"
+    assert tr_status["segments"] == mock_segments
+    assert not (settings.TEMP_DIR / "jobs" / tr_job_id).exists()
+
+    with patch(
+        "services.transcription_service.generate_keywords_from_transcript",
+        return_value=["modern office", "laptop typing"],
+    ):
+        kw_resp = client.post("/api/broll/keywords", json={"transcript": mock_segments})
+        assert kw_resp.status_code == 200
+        assert kw_resp.json()["keywords"] == ["modern office", "laptop typing"]
+
+    mock_clip = {
+        "id": 501,
+        "tags": "office, laptop",
+        "duration": 5,
+        "duration_formatted": "00:05",
+        "width": 640,
+        "height": 360,
+        "resolution": "640x360",
+        "thumbnail_url": "https://cdn.pixabay.com/thumb.jpg",
+        "preview_url": "https://cdn.pixabay.com/prev.mp4",
+        "download_url": str(sample_video.resolve()),
+        "page_url": "https://pixabay.com/videos/501/",
+        "user": "tester",
+        "keyword": "modern office",
+    }
+
+    with patch("services.transcription_service.search_stock_footage", return_value=[mock_clip]):
+        sug_resp = client.post(
+            "/api/broll/stock/suggested",
+            json={"keywords": ["modern office"], "transcript": mock_segments, "video_duration": 2.0},
+        )
+        assert sug_resp.status_code == 200
+        assert sug_resp.json()["clips"][0]["source_type"] == "suggested"
+        assert sug_resp.json()["clips"][0]["suggested_placement"] is not None
+
+    with patch("services.transcription_service.search_pixabay_videos", return_value=[mock_clip]):
+        man_resp = client.post(
+            "/api/broll/stock/manual",
+            json={"query": "coffee shop", "transcript": mock_segments, "video_duration": 2.0},
+        )
+        assert man_resp.status_code == 200
+        assert man_resp.json()["clips"][0]["source_type"] == "manual"
+
+    calc_resp = client.post(
+        "/api/broll/placements/calculate",
+        json={"clips": [mock_clip], "transcript": mock_segments, "video_duration": 2.0},
+    )
+    assert calc_resp.status_code == 200
+    assert len(calc_resp.json()["placements"]) == 1
+
+    compose_resp = client.post(
+        "/api/broll/compose",
+        json={
+            "video_id": "vid_broll",
+            "placements": [{"clip": mock_clip, "start": 0.0, "end": 1.0}],
+        },
+    )
+    assert compose_resp.status_code == 202
+    comp_job_id = compose_resp.json()["job_id"]
+
+    comp_status = None
+    for _ in range(60):
+        comp_status = client.get(f"/api/broll/{comp_job_id}").json()
+        if comp_status["status"] in ("completed", "failed"):
+            break
+        time.sleep(0.25)
+
+    assert comp_status["status"] == "completed", comp_status
+    assert comp_status["output_video_id"] is not None
+    assert f"processed/{comp_job_id}/output.mp4" in objects
+    assert not (settings.TEMP_DIR / "jobs" / comp_job_id).exists()

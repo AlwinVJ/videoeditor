@@ -1,0 +1,188 @@
+import { describe, it, expect, vi, beforeEach } from "vitest";
+import { render, screen, fireEvent, waitFor } from "@testing-library/react";
+import { MemoryRouter, Route, Routes } from "react-router-dom";
+import { AppLayout } from "@/layouts/AppLayout";
+import { DashboardPage } from "@/pages/DashboardPage";
+import { EditorPage } from "@/pages/EditorPage";
+import { BrollPage } from "@/pages/BrollPage";
+import { PreviewPage } from "@/pages/PreviewPage";
+import { useAppStore } from "@/store/useAppStore";
+import * as healthService from "@/services/healthService";
+
+vi.mock("@/services/healthService");
+
+describe("AIdeo Frontend Application", () => {
+  beforeEach(() => {
+    useAppStore.getState().resetAll();
+    vi.mocked(healthService.fetchBackendHealth).mockResolvedValue({
+      status: "ok",
+      app_name: "AIdeo API",
+      environment: "test",
+      services: {
+        storage_configured: true,
+        groq_configured: true,
+        pixabay_configured: true,
+        ffmpeg_available: true,
+      },
+      limits: {
+        max_upload_size_mb: 250,
+        max_concurrent_jobs: 2,
+        presigned_url_expiry_seconds: 900,
+        max_video_duration_seconds: 600,
+      },
+      warnings: [],
+    });
+  });
+
+  function renderWithRouter(initialEntry = "/", extraProps?: {
+    editorHandlers?: Parameters<typeof EditorPage>[0]["handlers"];
+    previewHandlers?: Parameters<typeof PreviewPage>[0]["handlers"];
+  }) {
+    return render(
+      <MemoryRouter initialEntries={[initialEntry]}>
+        <Routes>
+          <Route element={<AppLayout />}>
+            <Route path="/" element={<DashboardPage />} />
+            <Route path="/editor" element={<EditorPage handlers={extraProps?.editorHandlers} />} />
+            <Route path="/broll" element={<BrollPage />} />
+            <Route path="/preview" element={<PreviewPage handlers={extraProps?.previewHandlers} />} />
+          </Route>
+        </Routes>
+      </MemoryRouter>
+    );
+  }
+
+  it("renders sidebar branding, main dashboard title, and workspace entry points", async () => {
+    renderWithRouter("/");
+
+    expect(screen.getAllByText("AIdeo").length).toBeGreaterThanOrEqual(2);
+    expect(screen.getAllByText("Edit • Enhance • Add B-roll").length).toBeGreaterThanOrEqual(1);
+    expect(screen.getByText("AI-Powered Video Editing Application")).toBeInTheDocument();
+    expect(screen.getByText("Video Editor")).toBeInTheDocument();
+    expect(screen.getByText("AI B-roll Workspace")).toBeInTheDocument();
+
+    await waitFor(() => {
+      expect(screen.getByText("Engine Ready")).toBeInTheDocument();
+    });
+  });
+
+  it("navigates between Dashboard, Editor, and AI B-roll pages", async () => {
+    renderWithRouter("/");
+
+    fireEvent.click(screen.getByText("Open Editor"));
+    expect(screen.getByText("Upload Video")).toBeInTheDocument();
+    expect(screen.getByText("Edit Settings")).toBeInTheDocument();
+
+    fireEvent.click(screen.getByText("AI B-roll"));
+    expect(screen.getByText("AI B-roll Editor")).toBeInTheDocument();
+    expect(screen.getByText("Video Transcription")).toBeInTheDocument();
+    expect(screen.getByText("Manual Stock Footage Search")).toBeInTheDocument();
+  });
+
+  it("handles video upload, effect settings, processing status, and preview/download", async () => {
+    const mockUpload = vi.fn().mockResolvedValue(undefined);
+    const mockProcess = vi.fn().mockResolvedValue(undefined);
+    const mockDownload = vi.fn().mockResolvedValue(undefined);
+
+    const { container } = renderWithRouter("/editor", {
+      editorHandlers: {
+        onUploadVideo: mockUpload,
+        onUploadBgImage: vi.fn(),
+        onProcessVideo: mockProcess,
+        onDownloadProcessed: mockDownload,
+        onRefreshVideoUrls: vi.fn(),
+      },
+    });
+
+    const fileInput = container.querySelector('input[type="file"]') as HTMLInputElement;
+    expect(fileInput).toBeTruthy();
+
+    const file = new File(["video-data"], "demo.mp4", { type: "video/mp4" });
+    fireEvent.change(fileInput, { target: { files: [file] } });
+    await waitFor(() => expect(mockUpload).toHaveBeenCalledWith(file));
+
+    // Simulate uploaded & processing states in store
+    useAppStore.getState().setSourceVideo({
+      videoId: "vid_1",
+      objectKey: "uploads/vid_1/original.mp4",
+      filename: "demo.mp4",
+      sizeBytes: 1024000,
+      contentType: "video/mp4",
+      previewUrl: "https://b2.example.com/orig.mp4",
+      metadata: { width: 1280, height: 720, fps: 30, total_frames: 300, duration: 10 },
+      isProcessed: false,
+    });
+
+    useAppStore.getState().setProcessingState({
+      processingStatus: "processing",
+      processingProgress: 45,
+      processingMessage: "Processing video frames (45%)...",
+    });
+
+    await waitFor(() => {
+      expect(screen.getByText("Processing video... 45%")).toBeInTheDocument();
+    });
+
+    // Simulate error state
+    useAppStore.getState().setProcessingState({
+      processingStatus: "failed",
+      processingError: "Simulated FFmpeg failure",
+    });
+
+    await waitFor(() => {
+      expect(screen.getByText("Processing failed")).toBeInTheDocument();
+      expect(screen.getByText("Simulated FFmpeg failure")).toBeInTheDocument();
+    });
+
+    // Simulate completed video & navigate to preview
+    useAppStore.getState().setProcessingState({
+      processingStatus: "completed",
+      processingProgress: 100,
+      processingError: null,
+    });
+    useAppStore.getState().setProcessedVideo({
+      videoId: "vid_2",
+      objectKey: "processed/job_1/output.mp4",
+      filename: "processed_demo.mp4",
+      downloadFilename: "processed_demo.mp4",
+      sizeBytes: 2048000,
+      contentType: "video/mp4",
+      previewUrl: "https://b2.example.com/out.mp4",
+      metadata: { width: 1280, height: 720, fps: 30, total_frames: 300, duration: 10 },
+      isProcessed: true,
+    });
+
+    await waitFor(() => {
+      expect(screen.getByText("Download Video").closest("button")).not.toBeDisabled();
+    });
+    fireEvent.click(screen.getByText("Download Video"));
+    expect(mockDownload).toHaveBeenCalledTimes(1);
+  });
+
+  it("renders preview & export details and triggers download", async () => {
+    const mockDl = vi.fn().mockResolvedValue(undefined);
+    useAppStore.getState().setProcessedVideo({
+      videoId: "vid_out",
+      objectKey: "processed/job_1/output.mp4",
+      filename: "processed_Module_24.mp4",
+      downloadFilename: "processed_Module_24.mp4",
+      sizeBytes: 3145728,
+      contentType: "video/mp4",
+      previewUrl: "https://b2.example.com/out.mp4",
+      metadata: { width: 1920, height: 1080, fps: 30, total_frames: 600, duration: 20 },
+      isProcessed: true,
+    });
+
+    renderWithRouter("/preview", {
+      previewHandlers: {
+        onDownloadVideo: mockDl,
+        onRefreshPreviewUrls: vi.fn(),
+      },
+    });
+
+    expect(screen.getByText("processed_Module_24.mp4")).toBeInTheDocument();
+    expect(screen.getByText("1920x1080")).toBeInTheDocument();
+    fireEvent.click(screen.getByText("Download Processed Video"));
+    expect(mockDl).toHaveBeenCalledWith("vid_out");
+  });
+});

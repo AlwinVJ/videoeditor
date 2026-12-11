@@ -1,117 +1,327 @@
-# AI Video Editor
+# AIdeo – AI-Powered Video Editing Application
 
-An AI-powered video editing application built with Python and Streamlit. It allows users to upload videos, apply AI-based background effects, preview processed output, and download edited videos.
-
-## Live Demo
-
-**Try the application:** [AI Video Editor](https://videoeditor-bg.streamlit.app/)
-
-## Features
-
-### 1. Background Editing
-
-- **Background Blur:** Apply blur effects to the background while keeping the foreground subject intact.
-- **White Background:** Replace the existing background with a solid white background.
-- **Background Replacement:** Replace the original background with a custom image.
-- **Adjustable Blur Strength:** Choose between Light, Medium, and Strong blur levels.
-
-### 2. Video Processing
-
-- Upload and process individual videos.
-- AI-powered person segmentation using MediaPipe.
-- Frame processing using OpenCV.
-- Audio preservation using FFmpeg.
-- Preview original and processed videos.
-- Download the final processed video.
-
-### 3. AI B-roll Editor
-
-The application also includes an AI B-roll editing workspace for developing an automated video editing workflow.
-
-Planned capabilities include:
-
-- AI-assisted video transcription.
-- Automatic B-roll keyword generation.
-- Stock footage search using Pixabay/Pexels.
-- Timestamp-based B-roll placement.
-- AI-assisted video editing workflow.
-
-> **Note:** B-roll capabilities are under development. Individual features may not yet be fully functional or available in the live application.
-
-## Tech Stack
-
-| Technology | Purpose |
-|---|---|
-| Python | Core programming language |
-| Streamlit | Application interface |
-| OpenCV | Video processing |
-| MediaPipe | AI-based person segmentation |
-| NumPy | Image and frame manipulation |
-| FFmpeg | Video encoding and audio processing |
-| imageio-ffmpeg | FFmpeg binary integration |
-
-## Project Structure
-
-The application follows a modular architecture.
-
-```text
-videoeditor/
-│
-├── app/
-│   ├── main.py
-│   └── ui/
-│       ├── sidebar.py
-│       ├── editor.py
-│       ├── uploader.py
-│       ├── controls.py
-│       ├── processing.py
-│       ├── preview.py
-│       ├── state.py
-│       └── broll.py
-│
-├── core/
-│   ├── video_io.py
-│   ├── worker.py
-│   ├── audio.py
-│   ├── utils.py
-│   └── transcription.py
-│
-├── temp/
-│
-├── requirements.txt
-├── README.md
-└── .gitignore
-```
-
-*The structure above is illustrative. Refer to the repository for the latest files and directories.*
-
-## How to Use
-
-1. Open the [AI Video Editor web application](https://videoeditor-bg.streamlit.app/).
-2. Navigate to the **Editor** workspace.
-3. Upload a video.
-4. Select the desired background effect:
-   - Blur Background
-   - White Background
-   - Replace Background
-5. Configure the blur strength or upload a replacement background image.
-6. Click **Process Video**.
-7. Wait for processing to complete.
-8. Preview the processed video.
-9. Download the final output.
-
-## Troubleshooting
-
-### Video Processing Issues
-
-- Ensure the uploaded video uses a supported format.
-- Check that the video file is not corrupted.
-- Try uploading a smaller video if processing takes too long.
-
-### MediaPipe Issues
-
-MediaPipe compatibility depends on the Python version, operating system, and installed package version. Refer to the project's dependency configuration when investigating compatibility issues.
+**AIdeo** is a modern AI-powered video editing and B-roll curation platform featuring a **React + TypeScript + Vite** frontend (deployable on Vercel), an independently deployable **FastAPI** compute backend (deployable on Render), and **Backblaze B2** private cloud object storage.
 
 ---
 
-**Built with Python, Streamlit, OpenCV, MediaPipe, and FFmpeg.**
+## 1. Project Overview
+
+AIdeo combines real-time human background segmentation with automated AI B-roll transcription, keyword extraction, stock footage curation, and timeline rendering—preserving original video audio and resolution while offloading heavy media processing to a stateless Python backend backed by Backblaze B2.
+
+## 2. Application Features
+
+### Background Effects Editor (`/editor`)
+- **AI Person Segmentation:** MediaPipe Selfie Segmenter (`selfie_segmenter.tflite`) with OpenCV frame processing and adaptive temporal mask reuse (`frame_stride`).
+- **Effects:**
+  - **Blur Background:** Light (`21`), Medium (`51`), and Strong (`101`) Gaussian background blur.
+  - **Replace Background:** Swap video background using a custom uploaded `.jpg` / `.jpeg` / `.png` image.
+  - **White Background:** Clean solid white studio backdrop.
+  - **None:** Pass-through encoding without segmentation.
+- **Single-Pass FFmpeg Streaming:** Streams processed raw BGR frames directly into FFmpeg `stdin` via zero-copy `memoryview`, preserving original AAC audio and scaling oversized 4K inputs safely (`max_dimension=1920`).
+- **Comparison & Export:** Side-by-side Original vs. Processed preview and direct transfer into the AI B-roll Workspace.
+
+### AI B-roll Workspace (`/broll`)
+- **Input Video Selection:** Automatically detects the processed video from the Editor or accepts a newly uploaded video (`.mp4`, `.mov`, `.avi`).
+- **Step 1 – Video Transcription:** Extracts 16 kHz mono MP3 audio via FFmpeg and generates timestamped segments with **Groq Whisper** (`whisper-large-v3`).
+- **Step 2 – AI Keyword Generation:** Analyzes transcript speech via **Groq LLM** (`openai/gpt-oss-20b`) to extract concrete visual search queries.
+- **Step 3 – Suggested Stock Footage:** Searches the **Pixabay Video API**, matches clips to transcript segments, visualizes timeline placement percentages, and supports inline video preview + multi-clip selection.
+- **Step 4 – Manual Stock Footage Search:** Independent custom query search with persistent multi-clip selection across searches and distinct `[MANUAL]` vs. `[SUGGESTED]` labeling.
+- **Step 5 – B-roll Placement & Timeline:** Interactive combined timeline overview, per-clip start/end timestamp adjustments with automatic overlap partitioning, and FFmpeg cutaway rendering.
+
+### Preview & Export Workspace (`/preview`)
+- Original vs. Processed comparison or Processed Only playback over short-lived presigned B2 stream URLs (with automatic URL refresh support).
+- Video metadata breakdown (resolution, duration, FPS, file size, H.264/AAC codec) and clean download filenames (e.g., `processed_Module_24.mp4`).
+
+---
+
+## 3. Technology Stack
+
+| Layer | Technologies |
+|---|---|
+| **Frontend** | React 18, TypeScript, Vite, Tailwind CSS, shadcn/ui patterns, Lucide React, Axios, React Router, Zustand |
+| **Backend API** | Python 3.11, FastAPI, Pydantic v2, Pydantic Settings, Uvicorn |
+| **Video & AI Processing** | OpenCV (`opencv-python-headless`), MediaPipe Tasks (`selfie_segmenter.tflite`), NumPy, FFmpeg (`imageio-ffmpeg`) |
+| **External AI & Media APIs** | Groq Whisper & Chat Completions (`groq`), Pixabay Video API |
+| **Cloud Storage** | Backblaze B2 S3-compatible API (`boto3`) |
+| **Testing** | Pytest + FastAPI `TestClient` (Backend), Vitest + React Testing Library (Frontend) |
+| **Deployment** | Vercel (Frontend SPA), Render (Backend Web Service) |
+
+---
+
+## 4. Architecture
+
+```mermaid
+flowchart LR
+    User["Browser (React + Vite SPA on Vercel)"]
+    API["FastAPI Backend (Render)"]
+    Worker["Processing / Transcription Workers (ThreadPoolExecutor + FFmpeg + MediaPipe)"]
+    B2["Backblaze B2 Private Bucket (S3-Compatible API)"]
+    Groq["Groq API (Whisper & LLM)"]
+    Pixabay["Pixabay Video API"]
+
+    User -- "1. POST /api/uploads/presign" --> API
+    API -- "2. Presigned PUT URL (uploads/{id}/original.mp4)" --> User
+    User -- "3. Direct PUT upload" --> B2
+    User -- "4. POST /api/uploads/complete & /api/processing/start" --> API
+    API -- "5. Queue bounded job" --> Worker
+    Worker -- "6. Download input & upload processed/{job_id}/output.mp4" --> B2
+    Worker -- "Audio transcription & keyword extraction" --> Groq
+    API -- "Stock video search" --> Pixabay
+    User -- "7. Poll job status & fetch short-lived presigned GET URL" --> API
+    B2 -- "8. Byte-range streaming preview & download" --> User
+```
+
+### Backblaze B2 Upload & Download Workflow
+
+1. **Presign (`POST /api/uploads/presign`):** The frontend sends `{ filename, content_type, size_bytes, asset_kind }`. The backend validates extension, MIME type, and `MAX_UPLOAD_SIZE_MB`, then generates a unique safe key under `uploads/` and returns a short-lived presigned `PUT` URL.
+2. **Direct Browser Upload:** The browser uploads the binary file directly to Backblaze B2 via `PUT`—the video payload never passes through the FastAPI web server during upload, and B2 credentials are never exposed to the browser.
+3. **Completion Confirmation (`POST /api/uploads/complete`):** The backend executes `head_object` against Backblaze B2 to verify existence, non-zero byte length, and size policy compliance, then registers video metadata.
+4. **Processing & Output Upload:** Background workers stream the source from B2 into an isolated temporary job directory under `backend/temp/jobs/{job_id}`, run MediaPipe/OpenCV/FFmpeg or B-roll composition, upload the final output to `processed/{job_id}/output.mp4`, and immediately delete all local temporary files in a `finally` block.
+5. **Streaming Preview & Download:** `GET /api/videos/{video_id}` and `GET /api/videos/{video_id}/download` issue short-lived presigned `GET` URLs against the private bucket (supporting browser HTTP byte-range seeking and clean `Content-Disposition` download filenames).
+
+---
+
+## 5. Repository Structure
+
+```text
+videoeditor/
+├── backend/
+│   ├── api/
+│   │   ├── routes/
+│   │   │   ├── health.py
+│   │   │   ├── uploads.py
+│   │   │   ├── processing.py
+│   │   │   ├── videos.py
+│   │   │   └── broll.py
+│   │   └── dependencies.py
+│   ├── config/
+│   │   ├── logging_config.py
+│   │   └── settings.py
+│   ├── core/
+│   │   ├── models/selfie_segmenter.tflite
+│   │   ├── audio.py
+│   │   ├── config.py
+│   │   ├── effects.py
+│   │   ├── keywords.py
+│   │   ├── pipeline.py
+│   │   ├── stock.py
+│   │   ├── transcription.py
+│   │   ├── utils.py
+│   │   ├── video_io.py
+│   │   └── worker.py
+│   ├── schemas/
+│   ├── services/
+│   │   ├── processing_service.py
+│   │   ├── storage_service.py
+│   │   ├── transcription_service.py
+│   │   └── video_service.py
+│   ├── temp/
+│   ├── tests/
+│   ├── .env.example
+│   ├── Dockerfile
+│   ├── main.py
+│   ├── pytest.ini
+│   └── requirements.txt
+├── frontend/
+│   ├── public/
+│   ├── src/
+│   │   ├── assets/
+│   │   ├── components/
+│   │   │   ├── broll/
+│   │   │   ├── common/
+│   │   │   ├── editor/
+│   │   │   ├── preview/
+│   │   │   └── upload/
+│   │   ├── hooks/
+│   │   ├── layouts/
+│   │   ├── pages/
+│   │   ├── services/
+│   │   ├── store/
+│   │   ├── test/
+│   │   ├── types/
+│   │   ├── utils/
+│   │   ├── App.tsx
+│   │   └── main.tsx
+│   ├── .env.example
+│   ├── index.html
+│   ├── package.json
+│   ├── tsconfig.json
+│   ├── vercel.json
+│   ├── vite.config.ts
+│   └── vitest.config.ts
+├── docs/
+│   ├── backblaze-b2-setup.md
+│   └── deployment.md
+├── .gitignore
+├── README.md
+└── render.yaml
+```
+
+---
+
+## 6. Local Setup Instructions
+
+### Prerequisites
+- Python **3.11+**
+- Node.js **20+** and npm **10+**
+- FFmpeg (bundled automatically via `imageio-ffmpeg`; see Section 9 for system installation)
+- Backblaze B2 private bucket + Application Key
+- Groq API key & Pixabay API key
+
+---
+
+## 7. Frontend Setup
+
+```bash
+cd frontend
+cp .env.example .env
+npm install
+npm run dev
+```
+
+The Vite development server starts on `http://localhost:5173`. Set `VITE_API_BASE_URL=http://localhost:8000` in `frontend/.env`.
+
+---
+
+## 8. Backend Setup
+
+```bash
+cd backend
+python -m venv .venv
+# Windows PowerShell: .venv\Scripts\Activate.ps1
+# macOS/Linux: source .venv/bin/activate
+pip install -r requirements.txt
+cp .env.example .env
+# Populate B2_*, GROQ_API_KEY, PIXABAY_API_KEY in backend/.env
+uvicorn main:app --reload --host 0.0.0.0 --port 8000
+```
+
+Interactive OpenAPI / Swagger documentation is available at `http://localhost:8000/docs`.
+
+---
+
+## 9. FFmpeg Installation
+
+`imageio-ffmpeg` bundles a working FFmpeg binary for Windows, macOS, and Linux inside Python dependencies. For Docker or custom Linux servers, install FFmpeg and OpenCV shared libraries explicitly:
+
+```bash
+sudo apt-get update && sudo apt-get install -y ffmpeg libgl1 libglib2.0-0
+```
+
+---
+
+## 10. Backblaze B2 Configuration
+
+See [docs/backblaze-b2-setup.md](docs/backblaze-b2-setup.md) for step-by-step instructions covering:
+- Private bucket creation and scoped application key permissions
+- Required S3-compatible **CORS Rules** for direct browser `PUT` uploads and `<video>` byte-range playback
+- Object prefix isolation (`uploads/`, `processed/`, `thumbnails/`, `temporary/`)
+- Bucket versioning behavior and automatic **Lifecycle Rules**
+
+---
+
+## 11. Groq Configuration
+
+1. Create an API key in the Groq Console.
+2. Add `GROQ_API_KEY=...` to `backend/.env` (or Render Environment Variables).
+3. Ensure `PIXABAY_API_KEY=...` is also set for stock footage suggestions and manual search.
+
+---
+
+## 12. Environment Variables
+
+### Frontend (`frontend/.env`)
+| Variable | Description | Example |
+|---|---|---|
+| `VITE_API_BASE_URL` | Base URL of the FastAPI backend (no trailing slash) | `http://localhost:8000` |
+
+### Backend (`backend/.env`)
+| Variable | Description | Default / Example |
+|---|---|---|
+| `APP_ENV` | Runtime environment (`development`, `staging`, `production`, `test`) | `development` |
+| `FRONTEND_ORIGIN` | Comma-separated allowed CORS origins (wildcard `*` blocked in production) | `http://localhost:5173` |
+| `B2_ENDPOINT_URL` | Backblaze B2 S3-compatible endpoint URL | `https://s3.us-west-004.backblazeb2.com` |
+| `B2_REGION` | Backblaze B2 bucket region | `us-west-004` |
+| `B2_BUCKET_NAME` | Private B2 bucket name | `your-private-bucket` |
+| `B2_ACCESS_KEY_ID` | Scoped B2 Key ID | `your_b2_access_key_id` |
+| `B2_SECRET_ACCESS_KEY` | Scoped B2 Application Key | `your_b2_secret_access_key` |
+| `GROQ_API_KEY` | Groq API key for Whisper & LLM | `your_groq_api_key` |
+| `PIXABAY_API_KEY` | Pixabay API key for stock video search | `your_pixabay_api_key` |
+| `MAX_UPLOAD_SIZE_MB` | Maximum allowed upload size in MB | `250` |
+| `MAX_CONCURRENT_JOBS` | Maximum concurrent background processing workers | `2` (use `1` on Render Free) |
+| `PRESIGNED_URL_EXPIRY_SECONDS` | Expiration window for presigned PUT/GET URLs | `900` |
+| `MAX_VIDEO_DURATION_SECONDS` | Maximum allowed input video duration | `600` |
+
+---
+
+## 13. API Documentation
+
+| Method | Endpoint | Purpose |
+|---|---|---|
+| `GET` | `/api/health` | Service health, dependency readiness, and resource limits |
+| `POST` | `/api/uploads/presign` | Generate short-lived B2 presigned PUT URL |
+| `POST` | `/api/uploads/complete` | Verify uploaded object via B2 `head_object` & register metadata |
+| `POST` | `/api/processing/start` | Queue asynchronous background segmentation/effect job |
+| `GET` | `/api/processing/{job_id}` | Poll background processing status and real frame progress |
+| `GET` | `/api/videos/{video_id}` | Fetch video metadata and short-lived presigned preview URL |
+| `GET` | `/api/videos/{video_id}/download` | Generate presigned GET URL with clean attachment filename |
+| `DELETE` | `/api/videos/{video_id}` | Purge stored video object (including versions) from B2 |
+| `POST` | `/api/broll/transcribe` | Queue asynchronous audio extraction + Groq Whisper transcription |
+| `POST` | `/api/broll/keywords` | Generate visual stock keywords from transcript via Groq LLM |
+| `POST` | `/api/broll/stock/suggested` | Search Pixabay videos from AI keywords with placement previews |
+| `POST` | `/api/broll/stock/manual` | Search Pixabay videos from user query terms |
+| `POST` | `/api/broll/placements/calculate` | Compute non-overlapping cutaway timeline intervals |
+| `POST` | `/api/broll/compose` | Queue asynchronous multi-clip FFmpeg B-roll composition job |
+| `GET` | `/api/broll/{job_id}` | Poll transcription or B-roll composition job status |
+
+---
+
+## 14. Testing Instructions
+
+### Backend Tests (mocked B2/Groq/Pixabay + real video processing on `sample.mp4`)
+```bash
+cd backend
+pytest tests -v
+```
+
+### Frontend Tests & Production Build
+```bash
+cd frontend
+npm test
+npm run build
+```
+
+---
+
+## 15. Vercel Deployment
+
+1. Create a Vercel project connected to this repository with **Root Directory** set to `frontend`.
+2. `frontend/vercel.json` automatically configures Vite builds and SPA route rewrites.
+3. Set `VITE_API_BASE_URL` in Vercel Project Settings -> Environment Variables to your deployed Render backend URL.
+
+---
+
+## 16. Render Deployment
+
+1. Deploy via Blueprint (`render.yaml`) or create a Render Web Service with **Root Directory** set to `backend`.
+2. Set `APP_ENV=production`, `FRONTEND_ORIGIN` (your Vercel origin), and all `B2_*`, `GROQ_API_KEY`, `PIXABAY_API_KEY` environment variables in Render.
+3. Health checks automatically target `/api/health`.
+4. Full details are documented in [docs/deployment.md](docs/deployment.md).
+
+---
+
+## 17. Known Limitations
+
+- **Render Free Tier Ephemerality & Spin-Down:** Render free web services spin down after inactivity (causing 30–60s cold starts) and lose in-memory `VideoService` / `ProcessingService` dictionaries upon restart or redeploy.
+- **No Persistent Job Queue Yet:** Background jobs execute via a bounded in-process `ThreadPoolExecutor` (`MAX_CONCURRENT_JOBS`) rather than a durable external worker queue.
+- **Presigned URL Expiry:** Video preview URLs expire after `PRESIGNED_URL_EXPIRY_SECONDS` (default 15 minutes); the frontend includes a manual stream URL refresh control.
+- **Memory Constraints:** Large 4K videos are automatically downscaled to a max dimension of 1920px during processing, and `MAX_CONCURRENT_JOBS=1` is recommended on 512 MB RAM Render instances.
+
+---
+
+## 18. Future Improvements
+
+- Persist video metadata and job history in PostgreSQL (e.g., Neon / Supabase / Render Postgres).
+- Offload long-running FFmpeg and MediaPipe jobs to Redis + Celery/RQ background workers for durable retries across restarts.
+- Support WebSocket or Server-Sent Events (SSE) for push-based progress updates instead of HTTP polling.
+- Add automated thumbnail extraction stored under the `thumbnails/` B2 prefix.
