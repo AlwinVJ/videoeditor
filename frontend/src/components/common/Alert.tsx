@@ -1,0 +1,64 @@
+import * as React from "react";
+import { AlertCircle, CheckCircle2, Info, Loader2 } from "lucide-react";
+import { cn } from "@/utils/cn";
+
+export function StatusBanner({
+  variant = "info",
+  title,
+  description,
+  className,
+}: {
+  variant?: "success" | "processing" | "error" | "info";
+  title: string;
+  description?: string;
+  className?: string;
+}) {
+  const styles = {
+    success: "border-[#10b981]/40 bg-[#10b981]/10 text-[#34d399]",
+    processing: "border-[#7c5cfc]/40 bg-[#7c5cfc]/10 text-[#c4b5fd]",
+    error: "border-red-500/40 bg-red-500/10 text-red-400",
+    info: "border-[#282d44] bg-[#10121c] text-[#9ca3af]",
+  }[variant];
+
+  const Icon =
+    variant === "success"
+      ? CheckCircle2
+      : variant === "processing"
+        ? Loader2
+        : variant === "error"
+          ? AlertCircle
+          : Info;
+
+  return (
+    <div
+      className={cn(
+        "flex items-start gap-3 rounded-xl border px-3.5 py-2.5 text-sm",
+        styles,
+        className
+      )}
+    >
+      <Icon
+        className={cn("mt-0.5 h-4 w-4 shrink-0", variant === "processing" && "animate-spin")}
+      />
+      <div className="min-w-0 flex-1">
+        <div className="font-semibold text-white">{title}</div>
+        {description && <div className="mt-0.5 text-xs text-[#9ca3af] break-words">{description}</div>}
+      </div>
+    </div>
+  );
+}
+
+export function Input({
+  className,
+  ...props
+}: React.InputHTMLAttributes<HTMLInputElement>) {
+  return (
+    <input
+      className={cn(
+        "h-10 w-full rounded-lg border border-[#282d44] bg-[#10121c] px-3 text-sm text-white placeholder-[#6b7280] focus:border-[#7c5cfc] focus:outline-none focus:ring-1 focus:ring-[#7c5cfc] disabled:opacity-50",
+        className
+      )}
+      {...props}
+    />
+  );
+}

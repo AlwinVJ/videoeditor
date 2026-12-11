@@ -1,0 +1,173 @@
+export interface VideoMetadata {
+  width: number;
+  height: number;
+  fps: number;
+  total_frames: number;
+  duration: number;
+}
+
+export interface HealthResponse {
+  status: string;
+  app_name: string;
+  environment: string;
+  services: {
+    storage_configured: boolean;
+    groq_configured: boolean;
+    pixabay_configured: boolean;
+    ffmpeg_available: boolean;
+  };
+  limits: {
+    max_upload_size_mb: number;
+    max_concurrent_jobs: number;
+    presigned_url_expiry_seconds: number;
+    max_video_duration_seconds: number;
+  };
+  warnings: string[];
+}
+
+export type AssetKind = "video" | "background_image";
+
+export interface PresignUploadRequest {
+  filename: string;
+  content_type: string;
+  size_bytes: number;
+  asset_kind: AssetKind;
+}
+
+export interface PresignUploadResponse {
+  upload_id: string;
+  video_id: string;
+  object_key: string;
+  upload_url: string;
+  expires_in_seconds: number;
+  required_headers: Record<string, string>;
+}
+
+export interface CompleteUploadRequest {
+  upload_id: string;
+  video_id: string;
+  object_key: string;
+  filename: string;
+  content_type: string;
+  size_bytes: number;
+  asset_kind: AssetKind;
+}
+
+export interface CompleteUploadResponse {
+  video_id: string;
+  object_key: string;
+  asset_kind: AssetKind;
+  status: string;
+  filename: string;
+  size_bytes: number;
+  content_type: string;
+  preview_url: string | null;
+  metadata: VideoMetadata | null;
+}
+
+export type JobStatus = "queued" | "processing" | "completed" | "failed";
+export type EffectType = "blur" | "replace" | "white" | "none";
+export type BlurLevel = "light" | "medium" | "strong";
+
+export interface StartProcessingRequest {
+  video_id: string;
+  effect: EffectType;
+  blur_level: BlurLevel;
+  blur_strength?: number | null;
+  background_image_key?: string | null;
+}
+
+export interface JobStatusResponse {
+  job_id: string;
+  job_type: string;
+  status: JobStatus;
+  progress: number;
+  message: string;
+  video_id: string | null;
+  output_video_id: string | null;
+  error: string | null;
+  created_at: string;
+  updated_at: string;
+}
+
+export interface VideoDetailResponse {
+  video_id: string;
+  filename: string;
+  download_filename: string;
+  content_type: string;
+  size_bytes: number;
+  storage_prefix: string;
+  is_processed: boolean;
+  source_video_id: string | null;
+  effect_applied: string | null;
+  metadata: VideoMetadata | null;
+  preview_url: string | null;
+  expires_in_seconds: number;
+  created_at: string;
+}
+
+export interface DownloadUrlResponse {
+  video_id: string;
+  download_url: string;
+  filename: string;
+  content_type: string;
+  expires_in_seconds: number;
+}
+
+export interface TranscriptSegment {
+  start: number;
+  end: number;
+  text: string;
+}
+
+export interface TimelinePlacementPreview {
+  segment_index: number;
+  start: number;
+  end: number;
+  duration: number;
+  text: string;
+  left_pct: number;
+  width_pct: number;
+}
+
+export interface StockClip {
+  id: number | string;
+  tags: string;
+  duration: number;
+  duration_formatted: string;
+  width: number;
+  height: number;
+  resolution: string;
+  thumbnail_url: string;
+  preview_url: string;
+  download_url: string;
+  page_url: string;
+  user: string;
+  keyword: string;
+  source_type: "suggested" | "manual";
+  suggested_placement?: TimelinePlacementPreview | null;
+}
+
+export interface CalculatedPlacement {
+  clip: StockClip;
+  start: number;
+  end: number;
+  duration: number;
+  segment_index: number;
+  text: string;
+  match?: Record<string, unknown> | null;
+}
+
+export interface BrollJobStatusResponse {
+  job_id: string;
+  job_type: string;
+  status: JobStatus;
+  progress: number;
+  message: string;
+  video_id: string | null;
+  segments: TranscriptSegment[] | null;
+  output_video_id: string | null;
+  error: string | null;
+  created_at: string;
+  updated_at: string;
+}
