@@ -13,7 +13,7 @@ BACKEND_DIR = Path(__file__).resolve().parent
 if str(BACKEND_DIR) not in sys.path:
     sys.path.insert(0, str(BACKEND_DIR))
 
-from api.routes import broll, health, processing, uploads, videos
+from api.routes import broll, config, health, processing, uploads, videos
 from config.logging_config import setup_logging
 from config.settings import get_settings
 from core.utils import clear_temp_directory
@@ -111,6 +111,7 @@ def create_app() -> FastAPI:
 
     # Register REST API routes
     app.include_router(health.router, prefix="/api")
+    app.include_router(config.router, prefix="/api")
     app.include_router(uploads.router, prefix="/api")
     app.include_router(processing.router, prefix="/api")
     app.include_router(videos.router, prefix="/api")
