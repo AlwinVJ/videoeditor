@@ -1,7 +1,7 @@
 import logging
 from pathlib import Path
 import re
-from typing import Any, Dict, Optional
+from typing import Any, Dict, List, Optional
 import uuid
 
 import boto3
@@ -270,6 +270,145 @@ class B2StorageService:
         except (BotoCoreError, ClientError) as exc:
             logger.error("delete_object failed for key=%s: %s", validated_key, exc)
             raise RuntimeError("Failed to delete object from cloud storage.") from exc
+
+    def create_multipart_upload(
+        self,
+        object_key: str,
+        content_type: str = "video/mp4",
+    ) -> str:
+        """Initiate an S3-compatible multipart upload in Backblaze B2."""
+        validated_key = self.validate_object_key(object_key, required_prefix="uploads/")
+        try:
+            resp = self.client.create_multipart_upload(
+                Bucket=self.bucket_name,
+                Key=validated_key,
+                ContentType=content_type,
+            )
+            b2_upload_id = str(resp.get("UploadId") or "").strip()
+            if not b2_upload_id:
+                raise RuntimeError("Backblaze B2 did not return an UploadId.")
+            return b2_upload_id
+        except (BotoCoreError, ClientError) as exc:
+            logger.error("create_multipart_upload failed for key=%s: %s", validated_key, exc)
+            raise RuntimeError("Failed to initialize multipart upload in cloud storage.") from exc
+
+    def generate_presigned_part_url(
+        self,
+        object_key: str,
+        b2_upload_id: str,
+        part_number: int,
+        expires_in: Optional[int] = None,
+    ) -> str:
+        """Generate a presigned upload_part URL for a specific multipart chunk."""
+        validated_key = self.validate_object_key(object_key, required_prefix="uploads/")
+        if not b2_upload_id or not b2_upload_id.strip():
+            raise StorageValidationError("Multipart upload_id is required.")
+        if part_number < 1 or part_number > 10000:
+            raise StorageValidationError("Part number must be between 1 and 10000.")
+        ttl = expires_in or self.settings.PRESIGNED_URL_EXPIRY_SECONDS
+        return self.client.generate_presigned_url(
+            "upload_part",
+            Params={
+                "Bucket": self.bucket_name,
+                "Key": validated_key,
+                "UploadId": b2_upload_id,
+                "PartNumber": int(part_number),
+            },
+            ExpiresIn=ttl,
+        )
+
+    def complete_multipart_upload(
+        self,
+        object_key: str,
+        b2_upload_id: str,
+        parts: List[Dict[str, Any]],
+    ) -> Dict[str, Any]:
+        """Validate part numbers and ETags, then finalize an S3/B2 multipart upload."""
+        validated_key = self.validate_object_key(object_key, required_prefix="uploads/")
+        if not b2_upload_id or not b2_upload_id.strip():
+            raise StorageValidationError("Multipart upload_id is required.")
+        if not parts:
+            raise StorageValidationError("At least one uploaded part is required to complete multipart upload.")
+
+        seen_parts = set()
+        normalized_parts: List[Dict[str, Any]] = []
+        for item in parts:
+            part_num = int(item.get("part_number", 0))
+            etag = str(item.get("etag") or "").strip()
+            if part_num < 1 or part_num > 10000:
+                raise StorageValidationError(f"Invalid part number: {part_num}")
+            if part_num in seen_parts:
+                raise StorageValidationError(f"Duplicate part number {part_num} in completion request.")
+            if not etag:
+                raise StorageValidationError(f"Missing ETag for part {part_num}.")
+            seen_parts.add(part_num)
+            normalized_parts.append({"PartNumber": part_num, "ETag": etag})
+
+        normalized_parts.sort(key=lambda p: p["PartNumber"])
+        try:
+            resp = self.client.complete_multipart_upload(
+                Bucket=self.bucket_name,
+                Key=validated_key,
+                UploadId=b2_upload_id,
+                MultipartUpload={"Parts": normalized_parts},
+            )
+            return resp if isinstance(resp, dict) else {}
+        except ClientError as exc:
+            code = str(exc.response.get("Error", {}).get("Code", ""))
+            if code in {"NoSuchUpload", "404", "NotFound"}:
+                raise StorageNotFoundError(
+                    "Multipart upload session expired or could not be found. Please restart the upload."
+                ) from exc
+            if code in {"InvalidPart", "InvalidPartOrder", "EntityTooSmall", "InvalidRequest"}:
+                raise StorageValidationError(
+                    f"Uploaded multipart parts failed storage validation ({code})."
+                ) from exc
+            logger.error("complete_multipart_upload failed for key=%s: %s", validated_key, exc)
+            raise RuntimeError("Failed to finalize multipart upload in cloud storage.") from exc
+        except BotoCoreError as exc:
+            logger.error("complete_multipart_upload BotoCoreError for key=%s: %s", validated_key, exc)
+            raise RuntimeError("Cloud storage connection error while completing upload.") from exc
+
+    def abort_multipart_upload(self, object_key: str, b2_upload_id: str) -> bool:
+        """Abort an incomplete or cancelled multipart upload in Backblaze B2."""
+        validated_key = self.validate_object_key(object_key, required_prefix="uploads/")
+        if not b2_upload_id or not b2_upload_id.strip():
+            raise StorageValidationError("Multipart upload_id is required.")
+        try:
+            self.client.abort_multipart_upload(
+                Bucket=self.bucket_name,
+                Key=validated_key,
+                UploadId=b2_upload_id,
+            )
+            return True
+        except ClientError as exc:
+            code = str(exc.response.get("Error", {}).get("Code", ""))
+            if code in {"NoSuchUpload", "404", "NotFound"}:
+                return False
+            logger.error("abort_multipart_upload failed for key=%s: %s", validated_key, exc)
+            raise RuntimeError("Failed to abort multipart upload in cloud storage.") from exc
+        except BotoCoreError as exc:
+            logger.error("abort_multipart_upload BotoCoreError for key=%s: %s", validated_key, exc)
+            raise RuntimeError("Cloud storage connection error while aborting upload.") from exc
+
+    def read_object_range(self, object_key: str, byte_start: int = 0, byte_end: int = 4095) -> Optional[bytes]:
+        """Fetch a small header byte-range from B2 for container signature inspection."""
+        validated_key = self.validate_object_key(object_key)
+        if not hasattr(self.client, "get_object"):
+            return None
+        try:
+            resp = self.client.get_object(
+                Bucket=self.bucket_name,
+                Key=validated_key,
+                Range=f"bytes={max(0, byte_start)}-{max(0, byte_end)}",
+            )
+            body = resp.get("Body") if isinstance(resp, dict) else None
+            if body is None or not hasattr(body, "read"):
+                return None
+            chunk = body.read()
+            return chunk if isinstance(chunk, (bytes, bytearray)) else None
+        except Exception:
+            return None
 
     @staticmethod
     def new_identifier(prefix: str = "") -> str:

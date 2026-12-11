@@ -1,9 +1,10 @@
 from dataclasses import dataclass, field
 from datetime import datetime, timezone
+import math
 from pathlib import Path
 import re
 from threading import Lock
-from typing import Dict, Optional
+from typing import Any, Dict, List, Optional
 
 from config.settings import Settings
 from core.video_io import get_video_metadata
@@ -15,6 +16,27 @@ from schemas.uploads import (
     VideoMetadataSummary,
 )
 from services.storage_service import B2StorageService, StorageNotFoundError, StorageValidationError
+
+
+def validate_video_container_bytes(header: bytes, extension: str) -> None:
+    """
+    Validate initial header bytes of an uploaded video against supported container magic signatures
+    so renamed executables or corrupt non-video uploads are rejected early.
+    """
+    if len(header) < 12:
+        raise StorageValidationError("Uploaded video file header is too small or corrupted.")
+    ext = (extension or "").lower()
+    if ext in {".mp4", ".mov"}:
+        atom = header[4:8]
+        if atom not in {b"ftyp", b"moov", b"mdat", b"wide", b"free", b"skip", b"pnot"}:
+            raise StorageValidationError(
+                f"Uploaded file content does not match a valid {ext} container header."
+            )
+    elif ext == ".avi":
+        if not (header[:4] == b"RIFF" and header[8:12] == b"AVI "):
+            raise StorageValidationError(
+                "Uploaded file content does not match a valid .avi RIFF/AVI container header."
+            )
 
 
 def generate_clean_download_filename(file_path_or_name: str | Path) -> str:
@@ -151,14 +173,20 @@ class VideoService:
             raise StorageValidationError("Uploaded object is empty in cloud storage.")
         if actual_size > self.settings.max_upload_size_bytes:
             raise StorageValidationError(
-                f"Uploaded object size exceeds maximum limit of {self.settings.MAX_UPLOAD_SIZE_MB} MB."
+                f"Uploaded object size exceeds maximum limit of {self.settings.max_upload_size_display} ({self.settings.MAX_UPLOAD_SIZE_MB} MB)."
             )
+        if asset_kind == "background_image" and actual_size > min(self.settings.max_upload_size_bytes, 25 * 1024 * 1024):
+            raise StorageValidationError("Uploaded background image exceeds 25 MB maximum size.")
 
         actual_ct = head.get("content_type") or content_type
         metadata_dict: Optional[Dict[str, float | int]] = None
 
-        # Best-effort header probe via short-lived presigned GET URL so UI gets duration/resolution immediately
         if asset_kind == "video":
+            header_bytes = self.storage.read_object_range(validated_key, 0, 4095)
+            if header_bytes is not None:
+                validate_video_container_bytes(header_bytes, Path(filename).suffix.lower())
+
+            # Best-effort header probe via short-lived presigned GET URL so UI gets duration/resolution immediately
             try:
                 probe_url = self.storage.generate_presigned_download_url(
                     validated_key,
@@ -169,6 +197,17 @@ class VideoService:
                 metadata_dict = get_video_metadata(probe_url)
             except Exception:
                 metadata_dict = None
+
+            if metadata_dict:
+                if int(metadata_dict.get("width", 0)) <= 0 or int(metadata_dict.get("height", 0)) <= 0:
+                    raise StorageValidationError(
+                        "Uploaded video does not contain valid frame dimensions."
+                    )
+                duration = float(metadata_dict.get("duration", 0.0) or 0.0)
+                if duration > self.settings.MAX_VIDEO_DURATION_SECONDS:
+                    raise StorageValidationError(
+                        f"Video duration ({duration:.1f}s) exceeds the {self.settings.MAX_VIDEO_DURATION_SECONDS:.0f}s maximum processing limit."
+                    )
 
         record = VideoRecord(
             video_id=video_id,
@@ -183,6 +222,91 @@ class VideoService:
         )
         self.save_record(record)
         return record
+
+    def init_multipart_upload(
+        self,
+        filename: str,
+        content_type: str,
+        size_bytes: int,
+        asset_kind: str = "video",
+        requested_part_size_bytes: Optional[int] = None,
+    ) -> Dict[str, Any]:
+        self.validate_upload_params(filename, content_type, size_bytes, asset_kind)
+        upload_id = self.storage.new_identifier("upl")
+        video_id = self.storage.new_identifier("bg" if asset_kind == "background_image" else "vid")
+        object_key = self.storage.build_upload_key(video_id, filename, asset_kind=asset_kind)
+
+        default_part_size = self.settings.multipart_part_size_bytes
+        part_size = max(5 * 1024 * 1024, requested_part_size_bytes or default_part_size)
+        # Keep total parts <= 10000 for S3/B2 limits
+        min_part_for_limit = max(5 * 1024 * 1024, math.ceil(size_bytes / 10000))
+        part_size = max(part_size, min_part_for_limit)
+        total_parts = max(1, math.ceil(size_bytes / part_size))
+
+        b2_upload_id = self.storage.create_multipart_upload(
+            object_key=object_key,
+            content_type=content_type,
+        )
+        return {
+            "upload_id": upload_id,
+            "video_id": video_id,
+            "object_key": object_key,
+            "b2_upload_id": b2_upload_id,
+            "part_size_bytes": part_size,
+            "total_parts": total_parts,
+            "expires_in_seconds": self.settings.PRESIGNED_URL_EXPIRY_SECONDS,
+        }
+
+    def presign_multipart_part(
+        self,
+        object_key: str,
+        b2_upload_id: str,
+        part_number: int,
+    ) -> Dict[str, Any]:
+        upload_url = self.storage.generate_presigned_part_url(
+            object_key=object_key,
+            b2_upload_id=b2_upload_id,
+            part_number=part_number,
+        )
+        return {
+            "object_key": object_key,
+            "b2_upload_id": b2_upload_id,
+            "part_number": part_number,
+            "upload_url": upload_url,
+            "expires_in_seconds": self.settings.PRESIGNED_URL_EXPIRY_SECONDS,
+        }
+
+    def complete_multipart_upload(
+        self,
+        video_id: str,
+        object_key: str,
+        b2_upload_id: str,
+        filename: str,
+        content_type: str,
+        size_bytes: int,
+        parts: List[Dict[str, Any]],
+        asset_kind: str = "video",
+    ) -> VideoRecord:
+        self.validate_upload_params(filename, content_type, size_bytes, asset_kind)
+        self.storage.complete_multipart_upload(
+            object_key=object_key,
+            b2_upload_id=b2_upload_id,
+            parts=parts,
+        )
+        return self.confirm_upload(
+            video_id=video_id,
+            object_key=object_key,
+            filename=filename,
+            content_type=content_type,
+            size_bytes=size_bytes,
+            asset_kind=asset_kind,
+        )
+
+    def abort_multipart_upload(self, object_key: str, b2_upload_id: str) -> bool:
+        return self.storage.abort_multipart_upload(
+            object_key=object_key,
+            b2_upload_id=b2_upload_id,
+        )
 
     def save_record(self, record: VideoRecord) -> None:
         with self._lock:
