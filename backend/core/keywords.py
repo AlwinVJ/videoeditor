@@ -141,7 +141,7 @@ def generate_keywords_from_transcript(
         )
     except AuthenticationError as e:
         raise PermissionError(
-            "Groq authentication failed. Please check that your GROQ_API_KEY in .env or Streamlit Secrets is valid."
+            "Groq authentication failed. Please check that your GROQ_API_KEY environment variable is valid."
         ) from e
     except RateLimitError as e:
         raise RuntimeError(

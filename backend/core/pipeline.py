@@ -89,7 +89,7 @@ def download_stock_clip(
     tmp_download_path = temp_dir / f"stock_clip_{clip_id}_part.tmp"
     req = urllib.request.Request(
         remote_url_str,
-        headers={"User-Agent": "Mozilla/5.0 (Streamlit-VideoEditor/1.0; Python-BrollPipeline)"},
+        headers={"User-Agent": "Mozilla/5.0 (AIdeo/1.0; Python-BrollPipeline)"},
     )
 
     try:

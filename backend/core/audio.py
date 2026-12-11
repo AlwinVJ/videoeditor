@@ -14,7 +14,7 @@ def create_ffmpeg_pipe_process(
     Launch an FFmpeg process that accepts raw BGR frames from stdin and multiplexes
     audio directly from the original video in a single pass.
     Configured with ultrafast preset, fastdecode tuning, faststart index,
-    and a 2-thread ceiling to minimize CPU usage on Streamlit Cloud.
+    and a 2-thread ceiling to minimize CPU usage on constrained containers.
     """
     ffmpeg_path = ffmpeg.get_ffmpeg_exe()
     final_output = Path(final_output)

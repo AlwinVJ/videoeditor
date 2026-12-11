@@ -12,7 +12,7 @@ MAX_GROQ_AUDIO_SIZE_BYTES = 25 * 1024 * 1024
 
 
 def load_groq_api_key() -> str:
-    """Load and validate the Groq API key from environment (.env) or Streamlit Secrets."""
+    """Load and validate the Groq API key from environment configuration."""
     return get_groq_api_key()
 
 
@@ -79,7 +79,7 @@ def transcribe_audio_with_groq(
             )
     except AuthenticationError as e:
         raise PermissionError(
-            "Groq authentication failed. Please check that your GROQ_API_KEY in .env or Streamlit Secrets is valid."
+            "Groq authentication failed. Please check that your GROQ_API_KEY environment variable is valid."
         ) from e
     except RateLimitError as e:
         raise RuntimeError(

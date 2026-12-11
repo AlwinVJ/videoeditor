@@ -8,17 +8,31 @@ build/
 dist/
 wheels/
 *.egg-info
+.pytest_cache/
 
 # Virtual environments
-.venv
+.venv/
+venv/
+env/
+
+# Node / Frontend
+frontend/node_modules/
+frontend/dist/
+frontend/.vite/
+node_modules/
 
 # OS
 .DS_Store
 Thumbs.db
 
-# Temp files
+# Temp files & media artifacts
 temp/
+backend/temp/*
+!backend/temp/.gitkeep
 *.mp4
+*.mov
+*.avi
+*.mp3
 
 # Logs
 *.log
@@ -27,11 +41,13 @@ temp/
 .vscode/
 .idea/
 
-# Environment
+# Environment files
 .env
 .env.*
+backend/.env
+backend/.env.*
+frontend/.env
+frontend/.env.*
 !.env.example
-
-# Build
-dist/
-build/
+!backend/.env.example
+!frontend/.env.example

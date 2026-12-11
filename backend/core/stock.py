@@ -373,8 +373,7 @@ def search_pixabay_videos(
     resolved_key = api_key or get_pixabay_api_key()
     if not resolved_key:
         raise ValueError(
-            "Pixabay API key not found. Please ensure 'PIXABAY_API_KEY' is configured in your local .env file "
-            "or in Streamlit Cloud Secrets (App Settings -> Secrets)."
+            "Pixabay API key not found. Please ensure 'PIXABAY_API_KEY' is configured in your environment variables."
         )
 
     # Pixabay API constraints: q <= 100 characters, per_page between 3 and 200
@@ -394,7 +393,7 @@ def search_pixabay_videos(
 
     req = urllib.request.Request(
         encoded_url,
-        headers={"User-Agent": "Mozilla/5.0 (Streamlit-VideoEditor/1.0)"},
+        headers={"User-Agent": "Mozilla/5.0 (AIdeo/1.0)"},
     )
 
     try:
@@ -410,7 +409,7 @@ def search_pixabay_videos(
 
         if e.code == 400 and ("invalid or missing" in error_body.lower() or "api key" in error_body.lower()):
             raise PermissionError(
-                "Pixabay authentication failed. Please check that your PIXABAY_API_KEY in .env or Streamlit Secrets is valid."
+                "Pixabay authentication failed. Please check that your PIXABAY_API_KEY environment variable is valid."
             ) from e
         elif e.code == 429:
             raise RuntimeError(
