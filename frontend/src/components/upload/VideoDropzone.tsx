@@ -1,5 +1,5 @@
 import { useRef, useState } from "react";
-import { AlertCircle, CheckCircle2, FileVideo, Image as ImageIcon, Trash2, UploadCloud } from "lucide-react";
+import { AlertCircle, CheckCircle2, FileVideo, Image as ImageIcon, Trash2, UploadCloud, X } from "lucide-react";
 import { Button } from "@/components/common/Button";
 import { ProgressBar } from "@/components/common/Badge";
 import { cn } from "@/utils/cn";
@@ -9,6 +9,8 @@ interface VideoDropzoneProps {
   accept: string;
   allowedExtensions?: string[];
   maxSizeMb?: number;
+  maxSizeBytes?: number;
+  maxSizeDisplay?: string;
   title: string;
   subtitle: string;
   buttonLabel?: string;
@@ -22,6 +24,7 @@ interface VideoDropzoneProps {
   kind?: "video" | "image";
   compact?: boolean;
   onFileSelected: (file: File) => void;
+  onCancelUpload?: () => void;
   onClear?: () => void;
 }
 
@@ -29,6 +32,8 @@ export function VideoDropzone({
   accept,
   allowedExtensions,
   maxSizeMb,
+  maxSizeBytes,
+  maxSizeDisplay,
   title,
   subtitle,
   buttonLabel = "Choose File",
@@ -38,11 +43,27 @@ export function VideoDropzone({
   kind = "video",
   compact = false,
   onFileSelected,
+  onCancelUpload,
   onClear,
 }: VideoDropzoneProps) {
   const inputRef = useRef<HTMLInputElement>(null);
   const [isDragging, setIsDragging] = useState(false);
   const [validationError, setValidationError] = useState<string | null>(null);
+
+  const effectiveMaxBytes =
+    typeof maxSizeBytes === "number" && maxSizeBytes > 0
+      ? maxSizeBytes
+      : typeof maxSizeMb === "number" && maxSizeMb > 0
+        ? maxSizeMb * 1024 * 1024
+        : undefined;
+
+  const limitText =
+    maxSizeDisplay ||
+    (maxSizeMb && maxSizeMb >= 1024 && maxSizeMb % 1024 === 0
+      ? `${maxSizeMb / 1024} GB`
+      : maxSizeMb
+        ? `${maxSizeMb} MB`
+        : "maximum allowed size");
 
   const validateAndEmit = (file: File) => {
     setValidationError(null);
@@ -56,8 +77,10 @@ export function VideoDropzone({
         return;
       }
     }
-    if (maxSizeMb && file.size > maxSizeMb * 1024 * 1024) {
-      setValidationError(`File exceeds maximum size limit of ${maxSizeMb} MB.`);
+    if (effectiveMaxBytes !== undefined && file.size > effectiveMaxBytes) {
+      setValidationError(
+        `File (${formatFileSize(file.size)}) exceeds maximum size limit of ${limitText}.`
+      );
       return;
     }
     if (file.size <= 0) {
@@ -67,13 +90,15 @@ export function VideoDropzone({
     onFileSelected(file);
   };
 
+  const isUploading = uploadProgress !== null;
+
   const handleFiles = (files: FileList | null) => {
-    if (!files || files.length === 0 || disabled) return;
+    if (!files || files.length === 0 || disabled || isUploading) return;
     validateAndEmit(files[0]);
   };
 
   const openPicker = () => {
-    if (!disabled) {
+    if (!disabled && !isUploading) {
       inputRef.current?.click();
     }
   };
@@ -139,10 +164,26 @@ export function VideoDropzone({
       )}
 
       {uploadProgress !== null && (
-        <div className="space-y-1.5 rounded-xl border border-[#25283D] bg-[#0E0F17] p-3">
-          <div className="flex items-center justify-between text-xs">
+        <div className="space-y-2 rounded-xl border border-[#25283D] bg-[#0E0F17] p-3">
+          <div className="flex items-center justify-between gap-2 text-xs">
             <span className="font-medium text-[#C4B5FD]">Uploading directly to Backblaze B2...</span>
-            <span className="font-mono text-[#9B82FF]">{uploadProgress}%</span>
+            <div className="flex items-center gap-2">
+              <span className="font-mono text-[#9B82FF]">{uploadProgress}%</span>
+              {onCancelUpload && (
+                <button
+                  type="button"
+                  onClick={(e) => {
+                    e.stopPropagation();
+                    onCancelUpload();
+                  }}
+                  aria-label="Cancel upload"
+                  className="inline-flex items-center gap-1 rounded border border-[#2B2E45] bg-[#161826] px-1.5 py-0.5 text-[11px] font-medium text-[#CBD5E1] transition hover:border-red-500/40 hover:text-red-300"
+                >
+                  <X className="h-3 w-3" />
+                  Cancel
+                </button>
+              )}
+            </div>
           </div>
           <ProgressBar value={uploadProgress} />
         </div>

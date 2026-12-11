@@ -15,7 +15,7 @@ import {
   X,
 } from "lucide-react";
 import { ErrorBoundary } from "@/components/common/ErrorBoundary";
-import { fetchBackendHealth } from "@/services/healthService";
+import { fetchBackendHealth, fetchLimitsConfig } from "@/services/healthService";
 import { extractApiErrorMessage } from "@/services/apiClient";
 import { useAppStore } from "@/store/useAppStore";
 import { cn } from "@/utils/cn";
@@ -37,6 +37,7 @@ export function AppLayout() {
     backendHealth,
     backendHealthError,
     setBackendHealth,
+    setLimitsConfig,
     processingStatus,
     processingProgress,
     brollTranscriptionStatus,
@@ -46,6 +47,7 @@ export function AppLayout() {
       backendHealth: s.backendHealth,
       backendHealthError: s.backendHealthError,
       setBackendHealth: s.setBackendHealth,
+      setLimitsConfig: s.setLimitsConfig,
       processingStatus: s.processingStatus,
       processingProgress: s.processingProgress,
       brollTranscriptionStatus: s.brollTranscriptionStatus,
@@ -73,24 +75,41 @@ export function AppLayout() {
   const checkHealth = useCallback(async () => {
     setHealthLoading(true);
     try {
-      const res = await fetchBackendHealth();
-      setBackendHealth(res, null);
-    } catch (err) {
-      setBackendHealth(null, extractApiErrorMessage(err));
+      const [healthRes, limitsRes] = await Promise.allSettled([
+        fetchBackendHealth(false),
+        fetchLimitsConfig(),
+      ]);
+      if (healthRes.status === "fulfilled") {
+        setBackendHealth(healthRes.value, null);
+      } else {
+        setBackendHealth(null, extractApiErrorMessage(healthRes.reason));
+      }
+      if (limitsRes.status === "fulfilled") {
+        setLimitsConfig(limitsRes.value);
+      }
     } finally {
       setHealthLoading(false);
     }
-  }, [setBackendHealth]);
+  }, [setBackendHealth, setLimitsConfig]);
 
   useEffect(() => {
     let active = true;
     const run = async () => {
       setHealthLoading(true);
       try {
-        const res = await fetchBackendHealth();
-        if (active) setBackendHealth(res, null);
-      } catch (err) {
-        if (active) setBackendHealth(null, extractApiErrorMessage(err));
+        const [healthRes, limitsRes] = await Promise.allSettled([
+          fetchBackendHealth(false),
+          fetchLimitsConfig(),
+        ]);
+        if (!active) return;
+        if (healthRes.status === "fulfilled") {
+          setBackendHealth(healthRes.value, null);
+        } else {
+          setBackendHealth(null, extractApiErrorMessage(healthRes.reason));
+        }
+        if (limitsRes.status === "fulfilled") {
+          setLimitsConfig(limitsRes.value);
+        }
       } finally {
         if (active) setHealthLoading(false);
       }
@@ -99,7 +118,7 @@ export function AppLayout() {
     return () => {
       active = false;
     };
-  }, [setBackendHealth]);
+  }, [setBackendHealth, setLimitsConfig]);
 
   const isAnyProcessing =
     processingStatus === "processing" ||

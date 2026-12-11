@@ -1,7 +1,7 @@
 import { useCallback, useEffect, useRef } from "react";
 import { useNavigate } from "react-router-dom";
 import { useAppStore } from "@/store/useAppStore";
-import { uploadAssetToB2 } from "@/services/uploadService";
+import { UploadCancelledError, uploadAssetToB2 } from "@/services/uploadService";
 import {
   getProcessingStatus,
   startVideoProcessing,
@@ -30,21 +30,37 @@ function sleep(ms: number) {
 
 export function useEditorWorkflow(): EditorActionHandlers {
   const mountedRef = useRef(true);
+  const uploadAbortRef = useRef<AbortController | null>(null);
   useEffect(() => {
     mountedRef.current = true;
     return () => {
       mountedRef.current = false;
+      uploadAbortRef.current?.abort();
     };
   }, []);
 
+  const onCancelVideoUpload = useCallback(() => {
+    uploadAbortRef.current?.abort();
+  }, []);
+
   const onUploadVideo = useCallback(async (file: File) => {
+    uploadAbortRef.current?.abort();
+    const controller = new AbortController();
+    uploadAbortRef.current = controller;
+
     const store = useAppStore.getState();
+    const activeLimits = store.limitsConfig ?? store.backendHealth?.limits;
     store.setUploadProgress(0);
     try {
-      const completed = await uploadAssetToB2(file, "video", (pct) => {
-        if (mountedRef.current) {
-          useAppStore.getState().setUploadProgress(pct);
-        }
+      const completed = await uploadAssetToB2(file, "video", {
+        signal: controller.signal,
+        multipartThresholdBytes: activeLimits?.multipart_threshold_bytes,
+        partSizeBytes: activeLimits?.multipart_part_size_bytes,
+        onProgress: (pct) => {
+          if (mountedRef.current) {
+            useAppStore.getState().setUploadProgress(pct);
+          }
+        },
       });
       useAppStore.getState().setSourceVideo({
         videoId: completed.video_id,
@@ -56,7 +72,15 @@ export function useEditorWorkflow(): EditorActionHandlers {
         metadata: completed.metadata,
         isProcessed: false,
       });
+    } catch (err) {
+      if (err instanceof UploadCancelledError) {
+        return;
+      }
+      throw err;
     } finally {
+      if (uploadAbortRef.current === controller) {
+        uploadAbortRef.current = null;
+      }
       if (mountedRef.current) {
         useAppStore.getState().setUploadProgress(null);
       }
@@ -180,6 +204,7 @@ export function useEditorWorkflow(): EditorActionHandlers {
 
   return {
     onUploadVideo,
+    onCancelVideoUpload,
     onUploadBgImage,
     onProcessVideo,
     onDownloadProcessed,
@@ -190,10 +215,12 @@ export function useEditorWorkflow(): EditorActionHandlers {
 export function useBrollWorkflow(): BrollActionHandlers {
   const navigate = useNavigate();
   const mountedRef = useRef(true);
+  const uploadAbortRef = useRef<AbortController | null>(null);
   useEffect(() => {
     mountedRef.current = true;
     return () => {
       mountedRef.current = false;
+      uploadAbortRef.current?.abort();
     };
   }, []);
 
@@ -214,19 +241,51 @@ export function useBrollWorkflow(): BrollActionHandlers {
     return 0;
   };
 
-  const onUploadBrollVideo = useCallback(async (file: File) => {
-    const completed = await uploadAssetToB2(file, "video");
-    useAppStore.getState().setBrollTargetVideo({
-      videoId: completed.video_id,
-      objectKey: completed.object_key,
-      filename: completed.filename,
-      sizeBytes: completed.size_bytes,
-      contentType: completed.content_type,
-      previewUrl: completed.preview_url,
-      metadata: completed.metadata,
-      isProcessed: false,
-    });
+  const onCancelBrollUpload = useCallback(() => {
+    uploadAbortRef.current?.abort();
   }, []);
+
+  const onUploadBrollVideo = useCallback(
+    async (file: File, onProgress?: (pct: number) => void) => {
+      uploadAbortRef.current?.abort();
+      const controller = new AbortController();
+      uploadAbortRef.current = controller;
+      const store = useAppStore.getState();
+      const activeLimits = store.limitsConfig ?? store.backendHealth?.limits;
+      try {
+        const completed = await uploadAssetToB2(file, "video", {
+          signal: controller.signal,
+          multipartThresholdBytes: activeLimits?.multipart_threshold_bytes,
+          partSizeBytes: activeLimits?.multipart_part_size_bytes,
+          onProgress: (pct) => {
+            if (mountedRef.current) {
+              onProgress?.(pct);
+            }
+          },
+        });
+        useAppStore.getState().setBrollTargetVideo({
+          videoId: completed.video_id,
+          objectKey: completed.object_key,
+          filename: completed.filename,
+          sizeBytes: completed.size_bytes,
+          contentType: completed.content_type,
+          previewUrl: completed.preview_url,
+          metadata: completed.metadata,
+          isProcessed: false,
+        });
+      } catch (err) {
+        if (err instanceof UploadCancelledError) {
+          return;
+        }
+        throw err;
+      } finally {
+        if (uploadAbortRef.current === controller) {
+          uploadAbortRef.current = null;
+        }
+      }
+    },
+    []
+  );
 
   const onTranscribe = useCallback(async () => {
     const activeVideo = getActiveVideo();
@@ -493,6 +552,7 @@ export function useBrollWorkflow(): BrollActionHandlers {
 
   return {
     onUploadBrollVideo,
+    onCancelBrollUpload,
     onTranscribe,
     onGenerateKeywords,
     onSearchSuggested,

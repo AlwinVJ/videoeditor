@@ -5,6 +5,7 @@ import type {
   EffectType,
   HealthResponse,
   JobStatus,
+  LimitsConfigResponse,
   StockClip,
   TranscriptSegment,
   VideoMetadata,
@@ -32,10 +33,12 @@ export interface BackgroundImageAsset {
 }
 
 interface AppStoreState {
-  // Backend connectivity
+  // Backend connectivity & authoritative limits
   backendHealth: HealthResponse | null;
   backendHealthError: string | null;
+  limitsConfig: LimitsConfigResponse | null;
   setBackendHealth: (health: HealthResponse | null, error?: string | null) => void;
+  setLimitsConfig: (limits: LimitsConfigResponse | null) => void;
 
   // Editor state
   sourceVideo: VideoAsset | null;
@@ -145,8 +148,10 @@ const initialBrollData = {
 export const useAppStore = create<AppStoreState>((set, get) => ({
   backendHealth: null,
   backendHealthError: null,
+  limitsConfig: null,
   setBackendHealth: (health, error = null) =>
     set({ backendHealth: health, backendHealthError: error }),
+  setLimitsConfig: (limits) => set({ limitsConfig: limits }),
 
   sourceVideo: null,
   processedVideo: null,

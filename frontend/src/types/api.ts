@@ -6,22 +6,55 @@ export interface VideoMetadata {
   duration: number;
 }
 
+export type ServiceStatus =
+  | "connected"
+  | "configured"
+  | "unavailable"
+  | "not_configured"
+  | "not_implemented";
+
+export interface ServiceDiagnostic {
+  status: ServiceStatus;
+  configured: boolean;
+  available: boolean;
+  message: string;
+  version?: string | null;
+  details?: Record<string, unknown>;
+}
+
+export interface ResourceLimits {
+  max_upload_size_mb: number;
+  max_upload_size_bytes?: number;
+  max_upload_size_display?: string;
+  max_concurrent_jobs: number;
+  presigned_url_expiry_seconds: number;
+  max_video_duration_seconds: number;
+  multipart_threshold_bytes?: number;
+  multipart_part_size_bytes?: number;
+}
+
+export interface LimitsConfigResponse extends ResourceLimits {
+  max_upload_size_bytes: number;
+  max_upload_size_display: string;
+  multipart_threshold_bytes: number;
+  multipart_part_size_bytes: number;
+  allowed_video_extensions: string[];
+  allowed_image_extensions: string[];
+}
+
 export interface HealthResponse {
   status: string;
   app_name: string;
   environment: string;
+  checked_at?: string;
   services: {
     storage_configured: boolean;
     groq_configured: boolean;
     pixabay_configured: boolean;
     ffmpeg_available: boolean;
   };
-  limits: {
-    max_upload_size_mb: number;
-    max_concurrent_jobs: number;
-    presigned_url_expiry_seconds: number;
-    max_video_duration_seconds: number;
-  };
+  service_details?: Record<string, ServiceDiagnostic>;
+  limits: ResourceLimits;
   warnings: string[];
 }
 
@@ -63,6 +96,29 @@ export interface CompleteUploadResponse {
   content_type: string;
   preview_url: string | null;
   metadata: VideoMetadata | null;
+}
+
+export interface MultipartInitResponse {
+  upload_id: string;
+  video_id: string;
+  object_key: string;
+  b2_upload_id: string;
+  part_size_bytes: number;
+  total_parts: number;
+  expires_in_seconds: number;
+}
+
+export interface MultipartPresignPartResponse {
+  object_key: string;
+  b2_upload_id: string;
+  part_number: number;
+  upload_url: string;
+  expires_in_seconds: number;
+}
+
+export interface MultipartPartInput {
+  part_number: number;
+  etag: string;
 }
 
 export type JobStatus = "queued" | "processing" | "completed" | "failed";

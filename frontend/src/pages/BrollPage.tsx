@@ -21,10 +21,11 @@ import { VideoPlayer } from "@/components/preview/VideoPlayer";
 import { StockClipCard } from "@/components/broll/StockClipCard";
 import { TimelineOverview, placementsToTimelineItems } from "@/components/broll/TimelineOverview";
 import { useAppStore } from "@/store/useAppStore";
-import { formatDuration } from "@/utils/format";
+import { formatDuration, formatUploadLimitLabel } from "@/utils/format";
 
 export interface BrollActionHandlers {
-  onUploadBrollVideo: (file: File) => Promise<void>;
+  onUploadBrollVideo: (file: File, onProgress?: (pct: number) => void) => Promise<void>;
+  onCancelBrollUpload?: () => void;
   onTranscribe: () => Promise<void>;
   onGenerateKeywords: () => Promise<void>;
   onSearchSuggested: () => Promise<void>;
@@ -46,6 +47,7 @@ export function BrollPage({ handlers }: { handlers?: BrollActionHandlers }) {
 
   const {
     backendHealth,
+    limitsConfig,
     processedVideo,
     brollTargetVideo,
     brollTranscriptionStatus,
@@ -72,7 +74,10 @@ export function BrollPage({ handlers }: { handlers?: BrollActionHandlers }) {
     updatePlacementTime,
   } = useAppStore();
 
-  const maxUploadMb = backendHealth?.limits?.max_upload_size_mb ?? 250;
+  const activeLimits = limitsConfig ?? backendHealth?.limits;
+  const maxUploadMb = activeLimits?.max_upload_size_mb ?? 1024;
+  const maxUploadBytes = activeLimits?.max_upload_size_bytes ?? maxUploadMb * 1024 * 1024;
+  const maxUploadLabel = formatUploadLimitLabel(maxUploadMb, activeLimits?.max_upload_size_display);
   const activeVideo = brollTargetVideo ?? processedVideo;
   const totalDuration =
     activeVideo?.metadata?.duration ||
@@ -90,9 +95,9 @@ export function BrollPage({ handlers }: { handlers?: BrollActionHandlers }) {
   const handleUpload = async (file: File) => {
     setUploadError(null);
     if (!handlers) return;
-    setBrollUploadPct(5);
+    setBrollUploadPct(0);
     try {
-      await handlers.onUploadBrollVideo(file);
+      await handlers.onUploadBrollVideo(file, (pct) => setBrollUploadPct(pct));
     } catch (err) {
       setUploadError(err instanceof Error ? err.message : "Upload failed");
     } finally {
@@ -182,13 +187,16 @@ export function BrollPage({ handlers }: { handlers?: BrollActionHandlers }) {
               accept=".mp4,.mov,.avi,video/mp4,video/quicktime,video/x-msvideo"
               allowedExtensions={[".mp4", ".mov", ".avi"]}
               maxSizeMb={maxUploadMb}
+              maxSizeBytes={maxUploadBytes}
+              maxSizeDisplay={maxUploadLabel}
               title="Drag & drop your video here"
-              subtitle={`or click to browse • Supported: MP4, MOV, AVI | Max ${maxUploadMb}MB`}
+              subtitle={`or click to browse • Supported: MP4, MOV, AVI | Max ${maxUploadLabel}`}
               buttonLabel="Choose Video"
               compact
               disabled={isTranscribing || isComposing}
               uploadProgress={brollUploadPct}
               onFileSelected={handleUpload}
+              onCancelUpload={handlers?.onCancelBrollUpload}
             />
 
             {uploadError && (

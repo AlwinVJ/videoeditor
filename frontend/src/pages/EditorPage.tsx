@@ -9,10 +9,11 @@ import { VideoDropzone } from "@/components/upload/VideoDropzone";
 import { EffectControls } from "@/components/editor/EffectControls";
 import { VideoPlayer } from "@/components/preview/VideoPlayer";
 import { useAppStore } from "@/store/useAppStore";
-import { formatDuration, formatFileSize } from "@/utils/format";
+import { formatDuration, formatFileSize, formatUploadLimitLabel } from "@/utils/format";
 
 export interface EditorActionHandlers {
   onUploadVideo: (file: File) => Promise<void>;
+  onCancelVideoUpload?: () => void;
   onUploadBgImage: (file: File) => Promise<void>;
   onProcessVideo: () => Promise<void>;
   onDownloadProcessed: () => Promise<void>;
@@ -34,6 +35,7 @@ export function EditorPage({ handlers }: { handlers?: EditorActionHandlers }) {
 
   const {
     backendHealth,
+    limitsConfig,
     sourceVideo,
     processedVideo,
     backgroundImage,
@@ -53,7 +55,10 @@ export function EditorPage({ handlers }: { handlers?: EditorActionHandlers }) {
     transferProcessedToBroll,
   } = useAppStore();
 
-  const maxUploadMb = backendHealth?.limits?.max_upload_size_mb ?? 250;
+  const activeLimits = limitsConfig ?? backendHealth?.limits;
+  const maxUploadMb = activeLimits?.max_upload_size_mb ?? 1024;
+  const maxUploadBytes = activeLimits?.max_upload_size_bytes ?? maxUploadMb * 1024 * 1024;
+  const maxUploadLabel = formatUploadLimitLabel(maxUploadMb, activeLimits?.max_upload_size_display);
   const isBusy = processingStatus === "queued" || processingStatus === "processing";
 
   const handleVideoSelected = async (file: File) => {
@@ -150,11 +155,14 @@ export function EditorPage({ handlers }: { handlers?: EditorActionHandlers }) {
                 accept=".mp4,.mov,.avi,video/mp4,video/quicktime,video/x-msvideo"
                 allowedExtensions={[".mp4", ".mov", ".avi"]}
                 maxSizeMb={maxUploadMb}
+                maxSizeBytes={maxUploadBytes}
+                maxSizeDisplay={maxUploadLabel}
                 title="Drag & drop your video here"
-                subtitle={`or click to browse • MP4, MOV, AVI up to ${maxUploadMb}MB`}
+                subtitle={`or click to browse • MP4, MOV, AVI up to ${maxUploadLabel}`}
                 buttonLabel="Browse Files"
                 disabled={isBusy}
                 uploadProgress={uploadProgress}
+                onCancelUpload={handlers?.onCancelVideoUpload}
                 selectedFile={
                   sourceVideo
                     ? {

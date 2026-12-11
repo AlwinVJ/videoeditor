@@ -14,10 +14,23 @@ export function formatDuration(seconds: number | undefined | null): string {
 
 export function formatFileSize(bytes: number | undefined | null): string {
   if (!bytes || bytes <= 0) return "0.0 MB";
+  const gb = bytes / (1024 * 1024 * 1024);
+  if (gb >= 1) return `${gb.toFixed(gb >= 10 ? 1 : 2)} GB`;
   const mb = bytes / (1024 * 1024);
   if (mb >= 1) return `${mb.toFixed(1)} MB`;
   const kb = bytes / 1024;
   return `${kb.toFixed(0)} KB`;
+}
+
+export function formatUploadLimitLabel(
+  maxUploadMb: number | undefined | null,
+  display?: string | null
+): string {
+  if (display && display.trim()) return display.trim();
+  const mb = maxUploadMb ?? 1024;
+  if (mb >= 1024 && mb % 1024 === 0) return `${mb / 1024} GB`;
+  if (mb >= 1024) return `${(mb / 1024).toFixed(2)} GB`;
+  return `${mb} MB`;
 }
 
 export const SEGMENT_COLORS = [
