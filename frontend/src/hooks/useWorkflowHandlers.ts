@@ -109,8 +109,9 @@ export function useEditorWorkflow(): EditorActionHandlers {
 
       while (mountedRef.current) {
         await sleep(1200);
+        if (!mountedRef.current || useAppStore.getState().processingJobId !== job.job_id) break;
         const latest = await getProcessingStatus(job.job_id);
-        if (!mountedRef.current) break;
+        if (!mountedRef.current || useAppStore.getState().processingJobId !== job.job_id) break;
 
         setProcessing({
           processingStatus: latest.status,
@@ -256,8 +257,9 @@ export function useBrollWorkflow(): BrollActionHandlers {
 
       while (mountedRef.current) {
         await sleep(1200);
+        if (!mountedRef.current || useAppStore.getState().brollTranscriptionJobId !== job.job_id) break;
         const latest = await getBrollJobStatus(job.job_id);
-        if (!mountedRef.current) break;
+        if (!mountedRef.current || useAppStore.getState().brollTranscriptionJobId !== job.job_id) break;
 
         setTr({
           brollTranscriptionStatus: latest.status,
@@ -430,8 +432,9 @@ export function useBrollWorkflow(): BrollActionHandlers {
 
       while (mountedRef.current) {
         await sleep(1200);
+        if (!mountedRef.current || useAppStore.getState().brollComposeJobId !== job.job_id) break;
         const latest = await getBrollJobStatus(job.job_id);
-        if (!mountedRef.current) break;
+        if (!mountedRef.current || useAppStore.getState().brollComposeJobId !== job.job_id) break;
 
         setBrollComposeState({
           brollComposeStatus: latest.status,

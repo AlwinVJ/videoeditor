@@ -1,4 +1,4 @@
-import { useState } from "react";
+import { memo, useState } from "react";
 import { Check, ChevronDown, ChevronUp, Clock, Play, User } from "lucide-react";
 import { Badge } from "@/components/common/Badge";
 import { Button } from "@/components/common/Button";
@@ -17,7 +17,7 @@ interface StockClipCardProps {
   onToggleSelect: (clip: StockClip) => void;
 }
 
-export function StockClipCard({
+export const StockClipCard = memo(function StockClipCard({
   clip,
   index,
   isSelected,
@@ -160,4 +160,4 @@ export function StockClipCard({
       </div>
     </div>
   );
-}
+});

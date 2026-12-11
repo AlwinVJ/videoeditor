@@ -1,17 +1,42 @@
+import { Suspense, lazy } from "react";
 import { BrowserRouter, Route, Routes } from "react-router-dom";
+import { Loader2 } from "lucide-react";
 import { ErrorBoundary } from "@/components/common/ErrorBoundary";
 import { AppLayout } from "@/layouts/AppLayout";
-import { DashboardPage } from "@/pages/DashboardPage";
-import { EditorPage } from "@/pages/EditorPage";
-import { BrollPage } from "@/pages/BrollPage";
-import { PreviewPage } from "@/pages/PreviewPage";
-import { SettingsPage } from "@/pages/SettingsPage";
-import { NotFoundPage } from "@/pages/NotFoundPage";
+
+const DashboardPage = lazy(() =>
+  import("@/pages/DashboardPage").then((m) => ({ default: m.DashboardPage }))
+);
+const EditorPage = lazy(() =>
+  import("@/pages/EditorPage").then((m) => ({ default: m.EditorPage }))
+);
+const BrollPage = lazy(() =>
+  import("@/pages/BrollPage").then((m) => ({ default: m.BrollPage }))
+);
+const PreviewPage = lazy(() =>
+  import("@/pages/PreviewPage").then((m) => ({ default: m.PreviewPage }))
+);
+const SettingsPage = lazy(() =>
+  import("@/pages/SettingsPage").then((m) => ({ default: m.SettingsPage }))
+);
+const NotFoundPage = lazy(() =>
+  import("@/pages/NotFoundPage").then((m) => ({ default: m.NotFoundPage }))
+);
+
 import {
   useBrollWorkflow,
   useEditorWorkflow,
   usePreviewWorkflow,
 } from "@/hooks/useWorkflowHandlers";
+
+function PageLoader() {
+  return (
+    <div className="flex min-h-[260px] items-center justify-center gap-2 text-xs text-[#8D91A5]">
+      <Loader2 className="h-4 w-4 animate-spin text-[#6D4AFF]" />
+      <span>Loading workspace...</span>
+    </div>
+  );
+}
 
 function ConnectedEditorPage() {
   const handlers = useEditorWorkflow();
@@ -34,12 +59,54 @@ export function App() {
       <BrowserRouter>
         <Routes>
           <Route element={<AppLayout />}>
-            <Route path="/" element={<DashboardPage />} />
-            <Route path="/editor" element={<ConnectedEditorPage />} />
-            <Route path="/broll" element={<ConnectedBrollPage />} />
-            <Route path="/preview" element={<ConnectedPreviewPage />} />
-            <Route path="/settings" element={<SettingsPage />} />
-            <Route path="*" element={<NotFoundPage />} />
+            <Route
+              path="/"
+              element={
+                <Suspense fallback={<PageLoader />}>
+                  <DashboardPage />
+                </Suspense>
+              }
+            />
+            <Route
+              path="/editor"
+              element={
+                <Suspense fallback={<PageLoader />}>
+                  <ConnectedEditorPage />
+                </Suspense>
+              }
+            />
+            <Route
+              path="/broll"
+              element={
+                <Suspense fallback={<PageLoader />}>
+                  <ConnectedBrollPage />
+                </Suspense>
+              }
+            />
+            <Route
+              path="/preview"
+              element={
+                <Suspense fallback={<PageLoader />}>
+                  <ConnectedPreviewPage />
+                </Suspense>
+              }
+            />
+            <Route
+              path="/settings"
+              element={
+                <Suspense fallback={<PageLoader />}>
+                  <SettingsPage />
+                </Suspense>
+              }
+            />
+            <Route
+              path="*"
+              element={
+                <Suspense fallback={<PageLoader />}>
+                  <NotFoundPage />
+                </Suspense>
+              }
+            />
           </Route>
         </Routes>
       </BrowserRouter>

@@ -1,11 +1,18 @@
 import { Link } from "react-router-dom";
 import { ArrowRight, Film, Play, Wand2, Zap } from "lucide-react";
+import { useShallow } from "zustand/react/shallow";
 import { Button } from "@/components/common/Button";
 import { StatusBanner } from "@/components/common/Alert";
 import { useAppStore } from "@/store/useAppStore";
 
 export function DashboardPage() {
-  const { backendHealthError, processedVideo, sourceVideo } = useAppStore();
+  const { backendHealthError, processedVideo, sourceVideo } = useAppStore(
+    useShallow((s) => ({
+      backendHealthError: s.backendHealthError,
+      processedVideo: s.processedVideo,
+      sourceVideo: s.sourceVideo,
+    }))
+  );
 
   return (
     <div className="space-y-10 py-2 lg:py-6">

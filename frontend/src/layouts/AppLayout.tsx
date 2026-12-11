@@ -1,5 +1,6 @@
 import { useCallback, useEffect, useState } from "react";
 import { NavLink, Outlet, useLocation } from "react-router-dom";
+import { useShallow } from "zustand/react/shallow";
 import {
   Clapperboard,
   Film,
@@ -40,11 +41,30 @@ export function AppLayout() {
     processingProgress,
     brollTranscriptionStatus,
     brollComposeStatus,
-  } = useAppStore();
+  } = useAppStore(
+    useShallow((s) => ({
+      backendHealth: s.backendHealth,
+      backendHealthError: s.backendHealthError,
+      setBackendHealth: s.setBackendHealth,
+      processingStatus: s.processingStatus,
+      processingProgress: s.processingProgress,
+      brollTranscriptionStatus: s.brollTranscriptionStatus,
+      brollComposeStatus: s.brollComposeStatus,
+    }))
+  );
 
   useEffect(() => {
     setMobileOpen(false);
   }, [location.pathname]);
+
+  useEffect(() => {
+    if (!mobileOpen) return;
+    const onKeyDown = (e: KeyboardEvent) => {
+      if (e.key === "Escape") setMobileOpen(false);
+    };
+    window.addEventListener("keydown", onKeyDown);
+    return () => window.removeEventListener("keydown", onKeyDown);
+  }, [mobileOpen]);
 
   useEffect(() => {
     document.documentElement.classList.toggle("studio-light", contrastMode === "slate");
@@ -234,6 +254,7 @@ export function AppLayout() {
         <button
           type="button"
           aria-label="Toggle navigation menu"
+          aria-expanded={mobileOpen}
           onClick={() => setMobileOpen((v) => !v)}
           className="rounded-lg border border-[#26293D] bg-[#161722] p-2 text-[#D1D5DB]"
         >
