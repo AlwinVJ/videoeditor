@@ -177,7 +177,13 @@ export const useAppStore = create<AppStoreState>((set, get) => ({
     }),
 
   setProcessedVideo: (video) => set({ processedVideo: video }),
-  setBackgroundImage: (bg) => set({ backgroundImage: bg }),
+  setBackgroundImage: (bg) => {
+    const prevUrl = get().backgroundImage?.previewLocalUrl;
+    if (prevUrl && prevUrl !== bg?.previewLocalUrl) {
+      URL.revokeObjectURL(prevUrl);
+    }
+    set({ backgroundImage: bg });
+  },
   setEffect: (effect) => set({ effect }),
   setBlurLevel: (blurLevel) => set({ blurLevel }),
   setPreviewMode: (previewMode) => set({ previewMode }),
@@ -252,7 +258,11 @@ export const useAppStore = create<AppStoreState>((set, get) => ({
 
   setBrollComposeState: (patch) => set(patch),
 
-  resetAll: () =>
+  resetAll: () => {
+    const prevUrl = get().backgroundImage?.previewLocalUrl;
+    if (prevUrl) {
+      URL.revokeObjectURL(prevUrl);
+    }
     set({
       sourceVideo: null,
       processedVideo: null,
@@ -269,5 +279,6 @@ export const useAppStore = create<AppStoreState>((set, get) => ({
       brollTargetVideo: null,
       brollOutputVideo: null,
       ...initialBrollData,
-    }),
+    });
+  },
 }));

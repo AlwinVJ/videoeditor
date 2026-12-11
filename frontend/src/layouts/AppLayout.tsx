@@ -13,6 +13,7 @@ import {
   X,
 } from "lucide-react";
 import { Button } from "@/components/common/Button";
+import { ErrorBoundary } from "@/components/common/ErrorBoundary";
 import { fetchBackendHealth } from "@/services/healthService";
 import { extractApiErrorMessage } from "@/services/apiClient";
 import { useAppStore } from "@/store/useAppStore";
@@ -27,6 +28,7 @@ const NAV_ITEMS = [
 
 export function AppLayout() {
   const [mobileOpen, setMobileOpen] = useState(false);
+  const [healthLoading, setHealthLoading] = useState(true);
   const location = useLocation();
   const {
     backendHealth,
@@ -46,11 +48,14 @@ export function AppLayout() {
   useEffect(() => {
     let cancelled = false;
     const loadHealth = async () => {
+      setHealthLoading(true);
       try {
         const res = await fetchBackendHealth();
         if (!cancelled) setBackendHealth(res, null);
       } catch (err) {
         if (!cancelled) setBackendHealth(null, extractApiErrorMessage(err));
+      } finally {
+        if (!cancelled) setHealthLoading(false);
       }
     };
     loadHealth();
@@ -157,20 +162,22 @@ export function AppLayout() {
               <div className="text-xs font-semibold text-white">
                 {isAnyProcessing
                   ? `Processing (${processingProgress}%)`
-                  : backendHealth
-                    ? "Engine Ready"
-                    : backendHealthError
-                      ? "Backend Offline"
-                      : "Connecting..."}
+                  : healthLoading
+                    ? "Connecting..."
+                    : backendHealth?.services
+                      ? "Engine Ready"
+                      : "Backend Offline"}
               </div>
               <div className="truncate text-[11px] text-[#8b90a7]">
-                {backendHealth
+                {backendHealth?.services
                   ? `FFmpeg ${backendHealth.services.ffmpeg_available ? "OK" : "Missing"} • B2 ${
                       backendHealth.services.storage_configured ? "Ready" : "Unconfigured"
                     }`
-                  : backendHealthError
-                    ? "Check VITE_API_BASE_URL"
-                    : "Checking API status"}
+                  : healthLoading
+                    ? "Checking API status"
+                    : backendHealthError
+                      ? "Check VITE_API_BASE_URL"
+                      : "Backend unavailable"}
               </div>
             </div>
           </div>
@@ -222,7 +229,9 @@ export function AppLayout() {
       {/* Main Content Workspace */}
       <main className="min-w-0 flex-1 px-4 py-6 sm:px-8 lg:px-10 lg:py-8">
         <div className="mx-auto max-w-7xl">
-          <Outlet />
+          <ErrorBoundary fallbackTitle="Workspace Rendering Error">
+            <Outlet />
+          </ErrorBoundary>
         </div>
       </main>
     </div>

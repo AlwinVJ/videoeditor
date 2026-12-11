@@ -35,9 +35,9 @@ export function DashboardPage() {
         </div>
 
         <div className="flex flex-wrap items-center gap-2">
-          <Badge variant={backendHealth?.services.storage_configured ? "emerald" : "amber"}>
+          <Badge variant={backendHealth?.services?.storage_configured ? "emerald" : "amber"}>
             <Cloud className="h-3 w-3" />
-            Backblaze B2 {backendHealth?.services.storage_configured ? "Connected" : "Config Pending"}
+            Backblaze B2 {backendHealth?.services?.storage_configured ? "Connected" : "Config Pending"}
           </Badge>
           {processedVideo && (
             <Link to="/preview">

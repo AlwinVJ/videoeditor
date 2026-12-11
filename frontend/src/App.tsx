@@ -1,9 +1,11 @@
-import { BrowserRouter, Navigate, Route, Routes } from "react-router-dom";
+import { BrowserRouter, Route, Routes } from "react-router-dom";
+import { ErrorBoundary } from "@/components/common/ErrorBoundary";
 import { AppLayout } from "@/layouts/AppLayout";
 import { DashboardPage } from "@/pages/DashboardPage";
 import { EditorPage } from "@/pages/EditorPage";
 import { BrollPage } from "@/pages/BrollPage";
 import { PreviewPage } from "@/pages/PreviewPage";
+import { NotFoundPage } from "@/pages/NotFoundPage";
 import {
   useBrollWorkflow,
   useEditorWorkflow,
@@ -27,17 +29,19 @@ function ConnectedPreviewPage() {
 
 export function App() {
   return (
-    <BrowserRouter>
-      <Routes>
-        <Route element={<AppLayout />}>
-          <Route path="/" element={<DashboardPage />} />
-          <Route path="/editor" element={<ConnectedEditorPage />} />
-          <Route path="/broll" element={<ConnectedBrollPage />} />
-          <Route path="/preview" element={<ConnectedPreviewPage />} />
-          <Route path="*" element={<Navigate to="/" replace />} />
-        </Route>
-      </Routes>
-    </BrowserRouter>
+    <ErrorBoundary fallbackTitle="Application Error">
+      <BrowserRouter>
+        <Routes>
+          <Route element={<AppLayout />}>
+            <Route path="/" element={<DashboardPage />} />
+            <Route path="/editor" element={<ConnectedEditorPage />} />
+            <Route path="/broll" element={<ConnectedBrollPage />} />
+            <Route path="/preview" element={<ConnectedPreviewPage />} />
+            <Route path="*" element={<NotFoundPage />} />
+          </Route>
+        </Routes>
+      </BrowserRouter>
+    </ErrorBoundary>
   );
 }
 

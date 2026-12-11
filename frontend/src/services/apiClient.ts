@@ -3,11 +3,11 @@ import axios, { AxiosError } from "axios";
 const rawBaseUrl = import.meta.env.VITE_API_BASE_URL as string | undefined;
 
 export function getApiBaseUrl(): string {
-  const configured = (rawBaseUrl || "").trim().replace(/\/+$/, "");
-  if (!configured) {
-    return "";
-  }
-  return configured;
+  return (rawBaseUrl || "").trim().replace(/\/+$/, "");
+}
+
+export function isApiBaseConfigured(): boolean {
+  return getApiBaseUrl().length > 0;
 }
 
 export const apiClient = axios.create({
@@ -18,6 +18,26 @@ export const apiClient = axios.create({
   },
 });
 
+// Guard against SPA HTML fallbacks masquerading as 200 OK JSON responses
+apiClient.interceptors.response.use(
+  (response) => {
+    const contentType = String(response.headers?.["content-type"] || "").toLowerCase();
+    const isHtmlPayload =
+      contentType.includes("text/html") ||
+      (typeof response.data === "string" && response.data.trimStart().startsWith("<"));
+
+    if (isHtmlPayload) {
+      return Promise.reject(
+        new Error(
+          "Received HTML instead of JSON from API endpoint. Verify VITE_API_BASE_URL points to your FastAPI backend rather than the frontend SPA host."
+        )
+      );
+    }
+    return response;
+  },
+  (error) => Promise.reject(error)
+);
+
 export function extractApiErrorMessage(error: unknown, fallback = "Request failed"): string {
   if (axios.isAxiosError(error)) {
     const axiosErr = error as AxiosError<{ detail?: string; message?: string }>;
@@ -27,9 +47,12 @@ export function extractApiErrorMessage(error: unknown, fallback = "Request faile
     if (!axiosErr.response) {
       return "Unable to reach the AIdeo backend API. Verify VITE_API_BASE_URL and ensure the backend server is running.";
     }
-    const serverDetail = axiosErr.response.data?.detail || axiosErr.response.data?.message;
-    if (serverDetail) {
-      return serverDetail;
+    const payload = axiosErr.response.data;
+    if (payload && typeof payload === "object") {
+      const serverDetail = payload.detail || payload.message;
+      if (serverDetail) {
+        return serverDetail;
+      }
     }
     return `Server error (${axiosErr.response.status})`;
   }

@@ -1,3 +1,4 @@
+import type React from "react";
 import { describe, it, expect, vi, beforeEach } from "vitest";
 import { render, screen, fireEvent, waitFor } from "@testing-library/react";
 import { MemoryRouter, Route, Routes } from "react-router-dom";
@@ -6,15 +7,17 @@ import { DashboardPage } from "@/pages/DashboardPage";
 import { EditorPage } from "@/pages/EditorPage";
 import { BrollPage } from "@/pages/BrollPage";
 import { PreviewPage } from "@/pages/PreviewPage";
+import { ErrorBoundary } from "@/components/common/ErrorBoundary";
+import { NotFoundPage } from "@/pages/NotFoundPage";
+import { isValidHealthResponse } from "@/services/healthService";
 import { useAppStore } from "@/store/useAppStore";
 import * as healthService from "@/services/healthService";
-
-vi.mock("@/services/healthService");
 
 describe("AIdeo Frontend Application", () => {
   beforeEach(() => {
     useAppStore.getState().resetAll();
-    vi.mocked(healthService.fetchBackendHealth).mockResolvedValue({
+    vi.restoreAllMocks();
+    vi.spyOn(healthService, "fetchBackendHealth").mockResolvedValue({
       status: "ok",
       app_name: "AIdeo API",
       environment: "test",
@@ -184,5 +187,53 @@ describe("AIdeo Frontend Application", () => {
     expect(screen.getByText("1920x1080")).toBeInTheDocument();
     fireEvent.click(screen.getByText("Download Processed Video"));
     expect(mockDl).toHaveBeenCalledWith("vid_out");
+  });
+
+  it("stays visible and shows Backend Offline when health check fails or returns HTML", async () => {
+    vi.mocked(healthService.fetchBackendHealth).mockRejectedValue(
+      new Error("VITE_API_BASE_URL is not configured.")
+    );
+    expect(isValidHealthResponse("<!doctype html><html></html>")).toBe(false);
+    expect(isValidHealthResponse({ status: "ok" })).toBe(false);
+
+    renderWithRouter("/");
+    await waitFor(() => {
+      expect(screen.getByText("Backend Offline")).toBeInTheDocument();
+      expect(screen.getByText("Backend API Unreachable")).toBeInTheDocument();
+    });
+    expect(screen.getByText("Video Editor")).toBeInTheDocument();
+  });
+
+  it("catches uncaught child errors in ErrorBoundary instead of showing blank screen", () => {
+    const spy = vi.spyOn(console, "error").mockImplementation(() => {});
+    function BrokenWidget(): React.ReactElement {
+      if (Date.now() > 0) {
+        throw new Error("Simulated render crash");
+      }
+      return <div />;
+    }
+
+    render(
+      <ErrorBoundary fallbackTitle="Workspace Rendering Error">
+        <BrokenWidget />
+      </ErrorBoundary>
+    );
+
+    expect(screen.getByText("Workspace Rendering Error")).toBeInTheDocument();
+    expect(screen.getByText("Simulated render crash")).toBeInTheDocument();
+    spy.mockRestore();
+  });
+
+  it("renders NotFoundPage for unknown routes", () => {
+    render(
+      <MemoryRouter initialEntries={["/unknown-route"]}>
+        <Routes>
+          <Route element={<AppLayout />}>
+            <Route path="*" element={<NotFoundPage />} />
+          </Route>
+        </Routes>
+      </MemoryRouter>
+    );
+    expect(screen.getByText("Page Not Found")).toBeInTheDocument();
   });
 });
