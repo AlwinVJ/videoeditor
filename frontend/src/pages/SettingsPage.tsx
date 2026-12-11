@@ -1,153 +1,366 @@
 import { useState } from "react";
-import { RefreshCw, RotateCcw, Server, ShieldCheck } from "lucide-react";
-import { Card, CardHeader } from "@/components/common/Card";
+import {
+  Activity,
+  CheckCircle2,
+  Cpu,
+  Database,
+  Film,
+  HardDrive,
+  RefreshCw,
+  RotateCcw,
+  Search,
+  Server,
+  ShieldCheck,
+} from "lucide-react";
+import { Card } from "@/components/common/Card";
 import { Badge } from "@/components/common/Badge";
 import { Button } from "@/components/common/Button";
 import { StatusBanner } from "@/components/common/Alert";
-import { extractApiErrorMessage, getApiBaseUrl } from "@/services/apiClient";
-import { fetchBackendHealth } from "@/services/healthService";
+import { extractApiErrorMessage, getApiBaseUrl, isApiBaseConfigured } from "@/services/apiClient";
+import { fetchBackendHealth, fetchLimitsConfig } from "@/services/healthService";
 import { useAppStore } from "@/store/useAppStore";
+import type { ServiceDiagnostic, ServiceStatus } from "@/types/api";
+import { formatFileSize, formatUploadLimitLabel } from "@/utils/format";
+
+function statusBadgeProps(status: ServiceStatus | "unknown"): {
+  label: string;
+  variant: "emerald" | "violet" | "danger" | "amber" | "neutral";
+} {
+  switch (status) {
+    case "connected":
+      return { label: "Connected", variant: "emerald" };
+    case "configured":
+      return { label: "Configured", variant: "violet" };
+    case "unavailable":
+      return { label: "Unavailable", variant: "danger" };
+    case "not_configured":
+      return { label: "Not configured", variant: "amber" };
+    case "not_implemented":
+      return { label: "Not implemented", variant: "neutral" };
+    default:
+      return { label: "Backend Offline", variant: "neutral" };
+  }
+}
 
 export function SettingsPage() {
-  const [refreshing, setRefreshing] = useState(false);
-  const { backendHealth, backendHealthError, setBackendHealth, resetAll } = useAppStore();
+  const {
+    backendHealth,
+    backendHealthError,
+    limitsConfig,
+    setBackendHealth,
+    setLimitsConfig,
+    resetAll,
+  } = useAppStore();
 
-  const handleRefresh = async () => {
-    setRefreshing(true);
+  const [checking, setChecking] = useState(false);
+  const [lastCheckedLocal, setLastCheckedLocal] = useState<string | null>(null);
+  const [resetMessage, setResetMessage] = useState<string | null>(null);
+
+  const apiBaseUrl = getApiBaseUrl();
+  const apiConfigured = isApiBaseConfigured();
+  const activeLimits = limitsConfig ?? backendHealth?.limits ?? null;
+
+  const handleCheckHealth = async () => {
+    setChecking(true);
+    setResetMessage(null);
     try {
-      const res = await fetchBackendHealth();
-      setBackendHealth(res, null);
-    } catch (err) {
-      setBackendHealth(null, extractApiErrorMessage(err));
+      const [healthRes, limitsRes] = await Promise.allSettled([
+        fetchBackendHealth(true),
+        fetchLimitsConfig(),
+      ]);
+
+      setLastCheckedLocal(new Date().toLocaleTimeString());
+
+      if (healthRes.status === "fulfilled") {
+        setBackendHealth(healthRes.value, null);
+      } else {
+        setBackendHealth(null, extractApiErrorMessage(healthRes.reason));
+      }
+
+      if (limitsRes.status === "fulfilled") {
+        setLimitsConfig(limitsRes.value);
+      }
     } finally {
-      setRefreshing(false);
+      setChecking(false);
     }
   };
 
-  const apiBase = getApiBaseUrl();
+  const handleResetClient = () => {
+    resetAll();
+    setResetMessage(
+      "Client workspace state has been cleared. Cloud objects in Backblaze B2 remain untouched."
+    );
+  };
+
+  const resolveServiceDiagnostic = (
+    key: "storage" | "groq" | "pixabay" | "ffmpeg",
+    legacyFlag: boolean | undefined
+  ): ServiceDiagnostic | null => {
+    if (!backendHealth) return null;
+    const detailed = backendHealth.service_details?.[key];
+    if (detailed) return detailed;
+    if (legacyFlag === true) {
+      return {
+        status: key === "storage" || key === "ffmpeg" ? "connected" : "configured",
+        configured: true,
+        available: true,
+        message: "Service available.",
+      };
+    }
+    return {
+      status: key === "ffmpeg" ? "unavailable" : "not_configured",
+      configured: false,
+      available: false,
+      message:
+        key === "ffmpeg"
+          ? "FFmpeg binary unavailable on backend host."
+          : "Service environment variable is not configured.",
+    };
+  };
+
+  const serviceRows = [
+    {
+      key: "storage" as const,
+      label: "Backblaze B2 Storage",
+      icon: HardDrive,
+      diag: resolveServiceDiagnostic("storage", backendHealth?.services.storage_configured),
+    },
+    {
+      key: "groq" as const,
+      label: "Groq Whisper & LLM",
+      icon: Cpu,
+      diag: resolveServiceDiagnostic("groq", backendHealth?.services.groq_configured),
+    },
+    {
+      key: "pixabay" as const,
+      label: "Pixabay Stock Search",
+      icon: Search,
+      diag: resolveServiceDiagnostic("pixabay", backendHealth?.services.pixabay_configured),
+    },
+    {
+      key: "ffmpeg" as const,
+      label: "FFmpeg Engine",
+      icon: Film,
+      diag: resolveServiceDiagnostic("ffmpeg", backendHealth?.services.ffmpeg_available),
+    },
+  ];
+
+  const checkedTimestamp = backendHealth?.checked_at
+    ? new Date(backendHealth.checked_at).toLocaleTimeString()
+    : lastCheckedLocal;
+
+  const uploadLimitLabel = activeLimits
+    ? formatUploadLimitLabel(activeLimits.max_upload_size_mb, activeLimits.max_upload_size_display)
+    : null;
+
+  const uploadLimitBytes =
+    activeLimits?.max_upload_size_bytes ??
+    (activeLimits ? activeLimits.max_upload_size_mb * 1024 * 1024 : null);
 
   return (
     <div className="space-y-6">
-      <div className="flex flex-wrap items-center justify-between gap-4">
+      {/* Header */}
+      <div className="flex flex-wrap items-end justify-between gap-4">
         <div>
-          <h1 className="text-2xl font-bold tracking-tight text-white">Settings</h1>
-          <p className="mt-0.5 text-sm text-[#8D91A5]">
-            Inspect backend connectivity, processing limits, and workspace state.
+          <h1 className="text-2xl font-bold tracking-tight text-white sm:text-3xl">Settings</h1>
+          <p className="mt-1 text-sm text-[#8D91A5]">
+            Backend connectivity diagnostics, service health, and processing limits.
           </p>
         </div>
-        <Button variant="outline" size="sm" onClick={handleRefresh} disabled={refreshing}>
-          <RefreshCw className={`h-3.5 w-3.5 ${refreshing ? "animate-spin" : ""}`} />
-          Check Backend Health
+
+        <Button
+          variant="primary"
+          size="md"
+          disabled={checking}
+          onClick={handleCheckHealth}
+        >
+          <RefreshCw className={`h-4 w-4 ${checking ? "animate-spin" : ""}`} />
+          {checking ? "Checking Backend Health..." : "Check Backend Health"}
         </Button>
       </div>
 
-      {backendHealthError && (
+      {/* Diagnostic Alert Banners */}
+      {!apiConfigured && (
         <StatusBanner
           variant="error"
-          title="Backend Connection Issue"
+          title="Backend API URL Missing"
+          description="VITE_API_BASE_URL is not configured. Add it to frontend/.env locally or Vercel Environment Variables in production."
+        />
+      )}
+
+      {apiConfigured && backendHealthError && (
+        <StatusBanner
+          variant="error"
+          title="Backend Connectivity Failure"
           description={backendHealthError}
         />
       )}
 
-      <div className="grid gap-6 md:grid-cols-2">
-        <Card>
-          <CardHeader>
-            <div className="flex items-center gap-2 text-sm font-semibold text-white">
+      {backendHealth && backendHealth.warnings.length > 0 && (
+        <StatusBanner
+          variant="info"
+          title="Backend Configuration Warnings"
+          description={backendHealth.warnings.join(" ")}
+        />
+      )}
+
+      {resetMessage && (
+        <StatusBanner variant="success" title="Workspace Reset" description={resetMessage} />
+      )}
+
+      <div className="grid gap-5 lg:grid-cols-2">
+        {/* Backend API & Integrations Card */}
+        <Card className="space-y-4">
+          <div className="flex items-center justify-between gap-3">
+            <div className="flex items-center gap-2">
               <Server className="h-4 w-4 text-[#9B82FF]" />
-              Backend Services
+              <h2 className="text-sm font-semibold text-white">Backend Services</h2>
             </div>
-            <Badge variant={backendHealth?.services ? "emerald" : "danger"}>
-              {backendHealth?.services ? "Connected" : "Offline"}
-            </Badge>
-          </CardHeader>
 
-          <dl className="space-y-3 text-sm">
-            <div className="flex justify-between gap-2 border-b border-[#1E202E] pb-2">
-              <dt className="text-[#8D91A5]">API Base URL</dt>
-              <dd className="truncate font-mono text-xs text-white">
-                {apiBase || "Not configured"}
-              </dd>
-            </div>
-            <div className="flex justify-between gap-2 border-b border-[#1E202E] pb-2">
-              <dt className="text-[#8D91A5]">Backblaze B2 Storage</dt>
-              <dd>
-                <Badge variant={backendHealth?.services?.storage_configured ? "emerald" : "amber"}>
-                  {backendHealth?.services?.storage_configured ? "Configured" : "Pending"}
-                </Badge>
-              </dd>
-            </div>
-            <div className="flex justify-between gap-2 border-b border-[#1E202E] pb-2">
-              <dt className="text-[#8D91A5]">Groq Transcription &amp; LLM</dt>
-              <dd>
-                <Badge variant={backendHealth?.services?.groq_configured ? "emerald" : "amber"}>
-                  {backendHealth?.services?.groq_configured ? "Configured" : "Pending"}
-                </Badge>
-              </dd>
-            </div>
-            <div className="flex justify-between gap-2 border-b border-[#1E202E] pb-2">
-              <dt className="text-[#8D91A5]">Pixabay Stock Search</dt>
-              <dd>
-                <Badge variant={backendHealth?.services?.pixabay_configured ? "emerald" : "amber"}>
-                  {backendHealth?.services?.pixabay_configured ? "Configured" : "Pending"}
-                </Badge>
-              </dd>
-            </div>
-            <div className="flex justify-between gap-2">
-              <dt className="text-[#8D91A5]">FFmpeg Engine</dt>
-              <dd>
-                <Badge variant={backendHealth?.services?.ffmpeg_available ? "emerald" : "danger"}>
-                  {backendHealth?.services?.ffmpeg_available ? "Available" : "Unavailable"}
-                </Badge>
-              </dd>
-            </div>
-          </dl>
-        </Card>
-
-        <Card className="flex flex-col justify-between">
-          <div>
-            <CardHeader>
-              <div className="flex items-center gap-2 text-sm font-semibold text-white">
-                <ShieldCheck className="h-4 w-4 text-[#9B82FF]" />
-                Processing Limits
-              </div>
-              <Badge variant="neutral">{backendHealth?.environment || "unknown"}</Badge>
-            </CardHeader>
-
-            <dl className="space-y-3 text-sm">
-              <div className="flex justify-between border-b border-[#1E202E] pb-2">
-                <dt className="text-[#8D91A5]">Max Upload Size</dt>
-                <dd className="font-medium text-white">
-                  {backendHealth?.limits?.max_upload_size_mb ?? "—"} MB
-                </dd>
-              </div>
-              <div className="flex justify-between border-b border-[#1E202E] pb-2">
-                <dt className="text-[#8D91A5]">Max Video Duration</dt>
-                <dd className="font-medium text-white">
-                  {backendHealth?.limits?.max_video_duration_seconds ?? "—"}s
-                </dd>
-              </div>
-              <div className="flex justify-between border-b border-[#1E202E] pb-2">
-                <dt className="text-[#8D91A5]">Max Concurrent Jobs</dt>
-                <dd className="font-medium text-white">
-                  {backendHealth?.limits?.max_concurrent_jobs ?? "—"}
-                </dd>
-              </div>
-              <div className="flex justify-between">
-                <dt className="text-[#8D91A5]">Presigned URL Expiry</dt>
-                <dd className="font-medium text-white">
-                  {backendHealth?.limits?.presigned_url_expiry_seconds ?? "—"}s
-                </dd>
-              </div>
-            </dl>
+            {backendHealth ? (
+              <Badge variant="emerald">
+                <CheckCircle2 className="h-3 w-3" />
+                Online
+              </Badge>
+            ) : !apiConfigured ? (
+              <Badge variant="amber">Not configured</Badge>
+            ) : (
+              <Badge variant="danger">Offline</Badge>
+            )}
           </div>
 
-          <div className="mt-6 border-t border-[#1E202E] pt-4">
-            <Button variant="danger" size="sm" onClick={resetAll} className="w-full">
-              <RotateCcw className="h-3.5 w-3.5" />
-              Reset Client Workspace State
-            </Button>
+          <div className="space-y-2 rounded-xl border border-[#222436] bg-[#0E0F17] p-3 text-xs">
+            <div className="flex items-center justify-between gap-2">
+              <span className="text-[#8D91A5]">Configured API URL</span>
+              <span className="truncate font-mono text-[#E5E7EB]">
+                {apiBaseUrl || "Not configured"}
+              </span>
+            </div>
+            <div className="flex items-center justify-between gap-2">
+              <span className="text-[#8D91A5]">Environment</span>
+              <span className="font-medium text-white">
+                {backendHealth?.environment ?? "Unavailable"}
+              </span>
+            </div>
+            <div className="flex items-center justify-between gap-2">
+              <span className="text-[#8D91A5]">Last Checked</span>
+              <span className="font-mono text-[#C4B5FD]">
+                {checkedTimestamp || "Not checked yet"}
+              </span>
+            </div>
+          </div>
+
+          <div className="space-y-2.5">
+            {serviceRows.map(({ key, label, icon: Icon, diag }) => {
+              const badge = statusBadgeProps(diag ? diag.status : "unknown");
+              return (
+                <div
+                  key={key}
+                  className="space-y-1 rounded-xl border border-[#222436] bg-[#0E0F17] px-3.5 py-2.5"
+                >
+                  <div className="flex items-center justify-between gap-2">
+                    <div className="flex items-center gap-2 text-xs font-medium text-[#E5E7EB]">
+                      <Icon className="h-3.5 w-3.5 text-[#8D91A5]" />
+                      <span>{label}</span>
+                      {diag?.version && (
+                        <span className="rounded bg-[#181A27] px-1.5 py-0.5 font-mono text-[10px] text-[#9B82FF]">
+                          {diag.version}
+                        </span>
+                      )}
+                    </div>
+                    <Badge variant={badge.variant}>{badge.label}</Badge>
+                  </div>
+                  {diag?.message && (
+                    <p className="text-[11px] leading-relaxed text-[#7A7F99]">{diag.message}</p>
+                  )}
+                </div>
+              );
+            })}
           </div>
         </Card>
+
+        {/* Processing Limits & Client Controls */}
+        <div className="space-y-5">
+          <Card className="space-y-4">
+            <div className="flex items-center justify-between gap-2">
+              <div className="flex items-center gap-2">
+                <Activity className="h-4 w-4 text-[#06B6D4]" />
+                <h2 className="text-sm font-semibold text-white">Processing Limits</h2>
+              </div>
+              {activeLimits ? (
+                <Badge variant="cyan">Synced from Backend</Badge>
+              ) : (
+                <Badge variant="neutral">Backend Offline</Badge>
+              )}
+            </div>
+
+            <div className="space-y-2.5 text-xs">
+              <div className="flex items-center justify-between rounded-xl border border-[#222436] bg-[#0E0F17] px-3.5 py-2.5">
+                <span className="text-[#8D91A5]">Maximum Upload Size</span>
+                <span className="font-semibold text-white">
+                  {uploadLimitLabel && uploadLimitBytes
+                    ? `${uploadLimitLabel} (${uploadLimitBytes.toLocaleString()} bytes)`
+                    : "Unavailable"}
+                </span>
+              </div>
+
+              <div className="flex items-center justify-between rounded-xl border border-[#222436] bg-[#0E0F17] px-3.5 py-2.5">
+                <span className="text-[#8D91A5]">Max Video Duration</span>
+                <span className="font-semibold text-white">
+                  {activeLimits
+                    ? `${activeLimits.max_video_duration_seconds}s (${Math.round(activeLimits.max_video_duration_seconds / 60)} min)`
+                    : "Unavailable"}
+                </span>
+              </div>
+
+              <div className="flex items-center justify-between rounded-xl border border-[#222436] bg-[#0E0F17] px-3.5 py-2.5">
+                <span className="text-[#8D91A5]">Max Concurrent Jobs</span>
+                <span className="font-semibold text-white">
+                  {activeLimits ? activeLimits.max_concurrent_jobs : "Unavailable"}
+                </span>
+              </div>
+
+              <div className="flex items-center justify-between rounded-xl border border-[#222436] bg-[#0E0F17] px-3.5 py-2.5">
+                <span className="text-[#8D91A5]">Presigned URL Expiry</span>
+                <span className="font-semibold text-white">
+                  {activeLimits
+                    ? `${activeLimits.presigned_url_expiry_seconds}s (${Math.round(activeLimits.presigned_url_expiry_seconds / 60)} min)`
+                    : "Unavailable"}
+                </span>
+              </div>
+
+              <div className="flex items-center justify-between rounded-xl border border-[#222436] bg-[#0E0F17] px-3.5 py-2.5">
+                <span className="text-[#8D91A5]">Multipart Upload Part Size</span>
+                <span className="font-semibold text-white">
+                  {activeLimits?.multipart_part_size_bytes
+                    ? `${formatFileSize(activeLimits.multipart_part_size_bytes)} (> ${formatFileSize(activeLimits.multipart_threshold_bytes)})`
+                    : "Unavailable"}
+                </span>
+              </div>
+            </div>
+          </Card>
+
+          <Card className="space-y-3">
+            <div className="flex items-center gap-2">
+              <Database className="h-4 w-4 text-[#9B82FF]" />
+              <h2 className="text-sm font-semibold text-white">Client Workspace</h2>
+            </div>
+            <p className="text-xs leading-relaxed text-[#8D91A5]">
+              Reset local editor selections, transcript state, and B-roll queue in this browser tab.
+              This does not delete any videos or processed outputs stored in Backblaze B2.
+            </p>
+            <div className="flex flex-wrap items-center justify-between gap-3 pt-1">
+              <div className="flex items-center gap-1.5 text-[11px] text-[#7A7F99]">
+                <ShieldCheck className="h-3.5 w-3.5 text-[#10B981]" />
+                <span>Direct browser-to-B2 multipart uploads enabled</span>
+              </div>
+              <Button variant="secondary" size="sm" onClick={handleResetClient}>
+                <RotateCcw className="h-3.5 w-3.5" />
+                Reset Client Workspace State
+              </Button>
+            </div>
+          </Card>
+        </div>
       </div>
     </div>
   );
