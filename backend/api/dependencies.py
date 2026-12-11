@@ -1,6 +1,7 @@
 from functools import lru_cache
 
 from config.settings import Settings, get_settings
+from services.processing_service import ProcessingService
 from services.storage_service import B2StorageService
 from services.video_service import VideoService
 
@@ -20,3 +21,13 @@ def get_storage_service() -> B2StorageService:
 def get_video_service() -> VideoService:
     """Singleton Video metadata & URL orchestration service."""
     return VideoService(settings=get_settings(), storage=get_storage_service())
+
+
+@lru_cache()
+def get_processing_service() -> ProcessingService:
+    """Singleton asynchronous video processing service."""
+    return ProcessingService(
+        settings=get_settings(),
+        storage=get_storage_service(),
+        video_service=get_video_service(),
+    )
