@@ -79,8 +79,9 @@ describe("AIdeo Frontend Application", () => {
     expect(screen.getByText("Edit Settings")).toBeInTheDocument();
 
     fireEvent.click(screen.getByText("AI B-roll", { selector: "nav span" }));
-    expect(screen.getByText("AI B-roll Editor")).toBeInTheDocument();
-    expect(screen.getByText("Video Transcription")).toBeInTheDocument();
+    expect(screen.getByText("Upload Your Video")).toBeInTheDocument();
+    expect(screen.getByText("Transcribe Audio")).toBeInTheDocument();
+    expect(screen.getByText("Choose B-roll Clips")).toBeInTheDocument();
 
     fireEvent.click(screen.getByText("Settings", { selector: "nav span" }));
     expect(screen.getByText("Backend Services")).toBeInTheDocument();
@@ -188,8 +189,8 @@ describe("AIdeo Frontend Application", () => {
     });
 
     expect(screen.getByText("processed_Module_24.mp4")).toBeInTheDocument();
-    expect(screen.getByText("1920x1080")).toBeInTheDocument();
-    fireEvent.click(screen.getByText("Download Processed Video"));
+    expect(screen.getByText("1920×1080")).toBeInTheDocument();
+    fireEvent.click(screen.getByText("Download Video"));
     expect(mockDl).toHaveBeenCalledWith("vid_out");
   });
 

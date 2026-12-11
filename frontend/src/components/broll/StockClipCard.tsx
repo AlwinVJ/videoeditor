@@ -36,34 +36,45 @@ export function StockClipCard({
 
   return (
     <div
-      className={`flex flex-col justify-between rounded-xl border p-3.5 transition-colors ${
+      className={`flex flex-col justify-between overflow-hidden rounded-xl border transition-all ${
         isSelected
-          ? "border-[#10b981] bg-[#10b981]/5"
-          : "border-[#22263a] bg-[#0d0f17] hover:border-[#323856]"
+          ? "border-[#6D4AFF] bg-[#6D4AFF]/10 shadow-[0_0_0_1px_rgba(109,74,255,0.4)]"
+          : "border-[#222436] bg-[#0E0F17] hover:border-[#393D5C]"
       }`}
     >
-      <div className="space-y-2.5">
+      <div>
+        {/* Thumbnail Header matching Reference Image 2 clip cards */}
         {clip.thumbnail_url && (
-          <div className="relative h-40 w-full overflow-hidden rounded-lg bg-[#161825]">
+          <div className="relative h-32 w-full overflow-hidden bg-[#14151F]">
             <img
               src={clip.thumbnail_url}
               alt={clip.keyword || "Stock footage thumbnail"}
               loading="lazy"
               className="h-full w-full object-cover"
             />
-            <span className="absolute left-2 top-2 rounded bg-black/75 px-2 py-0.5 font-mono text-[10px] font-semibold text-white">
+            <span className="absolute left-2 top-2 rounded bg-black/75 px-1.5 py-0.5 font-mono text-[10px] font-medium text-white">
               {clip.resolution || "HD"}
             </span>
-            <span className="absolute bottom-2 right-2 rounded bg-black/75 px-2 py-0.5 font-mono text-[10px] font-semibold text-white">
+            <span className="absolute bottom-2 right-2 rounded bg-black/80 px-1.5 py-0.5 font-mono text-[10px] font-semibold text-white">
               {clip.duration_formatted || formatDuration(clip.duration)}
             </span>
+            {isSelected && (
+              <span
+                aria-label="Selected clip"
+                className="absolute right-2 top-2 flex h-5 w-5 items-center justify-center rounded-full bg-[#6D4AFF] text-white shadow"
+              >
+                <Check className="h-3 w-3 stroke-[3]" />
+              </span>
+            )}
           </div>
         )}
 
-        <div className="flex flex-wrap items-center justify-between gap-2">
-          <div className="flex flex-wrap items-center gap-1.5">
+        <div className="space-y-2 p-3">
+          <div className="flex flex-wrap items-center justify-between gap-1.5">
             <span
-              className={`text-xs font-semibold ${isManual ? "text-[#67e8f9]" : "text-[#a78bfa]"}`}
+              className={`truncate text-xs font-semibold ${
+                isManual ? "text-[#67E8F9]" : "text-[#C4B5FD]"
+              }`}
             >
               #{index + 1} {clip.keyword}
             </span>
@@ -71,87 +82,74 @@ export function StockClipCard({
               {isManual ? "MANUAL" : "AI SUGGESTED"}
             </Badge>
           </div>
-          {isSelected && <Badge variant="emerald">SELECTED</Badge>}
-        </div>
 
-        <div className="flex items-center gap-1.5 text-[11px] text-[#6b7280]">
-          <User className="h-3 w-3" />
-          <span>
-            {clip.user || "Pixabay"} • Video #{clip.id}
-          </span>
-        </div>
-
-        {clip.tags && (
-          <div className="truncate text-xs text-[#8b90a7]" title={clip.tags}>
-            {clip.tags}
-          </div>
-        )}
-
-        {placement && timelinePct ? (
-          <div className="rounded-lg border border-[#1a1d2e] bg-[#12141f] p-2.5">
-            <div className="mb-1.5 flex items-center justify-between text-[11px]">
-              <span className="flex items-center gap-1 font-semibold" style={{ color: color.light }}>
-                <Clock className="h-3 w-3" />
-                Suggested Placement
-              </span>
-              <span className="font-mono font-semibold text-white">
-                {formatDuration(placement.start)} - {formatDuration(placement.end)} (
-                {placement.duration.toFixed(1)}s)
-              </span>
-            </div>
-            <div className="relative mb-1 h-2 w-full overflow-hidden rounded bg-[#161825]">
-              <div
-                style={{
-                  left: `${timelinePct.leftPct}%`,
-                  width: `${timelinePct.widthPct}%`,
-                  backgroundColor: color.primary,
-                }}
-                className="absolute top-0 h-full rounded"
-              />
-            </div>
-            <div className="line-clamp-2 text-[11px] italic text-[#9ca3af]">
-              &ldquo;{placement.text}&rdquo;
-            </div>
-          </div>
-        ) : (
-          <div className="flex items-center gap-1.5 rounded-lg border border-dashed border-[#23273c] bg-[#10121c] px-2.5 py-2 text-[11px] text-[#8b90a7]">
-            <Clock className="h-3.5 w-3.5 shrink-0 text-[#6b7280]" />
-            <span>
-              {isManual
-                ? "Custom placement on B-roll timeline (editable in Step 5)"
-                : "No direct transcript timestamp match"}
+          <div className="flex items-center gap-1 text-[11px] text-[#7A7F99]">
+            <User className="h-3 w-3 shrink-0" />
+            <span className="truncate">
+              {clip.user || "Pixabay"} • #{clip.id}
             </span>
           </div>
-        )}
+
+          {placement && timelinePct ? (
+            <div className="rounded-lg border border-[#202338] bg-[#14151F] p-2">
+              <div className="mb-1 flex items-center justify-between text-[10px]">
+                <span className="flex items-center gap-1 font-semibold" style={{ color: color.light }}>
+                  <Clock className="h-3 w-3" />
+                  Placement
+                </span>
+                <span className="font-mono text-white">
+                  {formatDuration(placement.start)} - {formatDuration(placement.end)}
+                </span>
+              </div>
+              <div className="relative mb-1 h-1.5 w-full overflow-hidden rounded bg-[#1B1D2E]">
+                <div
+                  style={{
+                    left: `${timelinePct.leftPct}%`,
+                    width: `${timelinePct.widthPct}%`,
+                    backgroundColor: color.primary,
+                  }}
+                  className="absolute top-0 h-full rounded"
+                />
+              </div>
+              <div className="line-clamp-1 text-[10px] italic text-[#8D91A5]">
+                &ldquo;{placement.text}&rdquo;
+              </div>
+            </div>
+          ) : (
+            <div className="truncate text-[11px] text-[#7A7F99]" title={clip.tags}>
+              {clip.tags || "Custom timeline placement in Step 4"}
+            </div>
+          )}
+        </div>
       </div>
 
-      <div className="mt-3 space-y-2">
+      <div className="space-y-2 px-3 pb-3">
         {clip.preview_url && (
           <div>
             <button
               type="button"
               onClick={() => setPreviewOpen((v) => !v)}
-              className="flex w-full items-center justify-between rounded-lg border border-[#23273e] bg-[#141622] px-3 py-1.5 text-xs font-medium text-[#d1d5db] hover:border-[#343b5c]"
+              className="flex w-full items-center justify-between rounded-lg border border-[#23263B] bg-[#14151F] px-2.5 py-1.5 text-[11px] font-medium text-[#D1D5DB] hover:border-[#393D5C]"
             >
               <span className="flex items-center gap-1.5">
-                <Play className="h-3 w-3 text-[#a78bfa]" />
-                Preview Clip #{clip.id}
+                <Play className="h-3 w-3 text-[#9B82FF]" />
+                Preview Clip
               </span>
-              {previewOpen ? <ChevronUp className="h-3.5 w-3.5" /> : <ChevronDown className="h-3.5 w-3.5" />}
+              {previewOpen ? <ChevronUp className="h-3 w-3" /> : <ChevronDown className="h-3 w-3" />}
             </button>
             {previewOpen && (
               <video
                 src={clip.preview_url}
                 controls
                 preload="metadata"
-                className="mt-2 aspect-video w-full rounded-lg border border-[#22263a] bg-black"
+                className="mt-2 aspect-video w-full rounded-lg border border-[#222436] bg-black"
               />
             )}
           </div>
         )}
 
         <Button
-          variant={isSelected ? "emerald" : "secondary"}
+          variant={isSelected ? "primary" : "secondary"}
           size="sm"
           className="w-full"
           onClick={() => onToggleSelect(clip)}
