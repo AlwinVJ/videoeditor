@@ -1,0 +1,41 @@
+services:
+  - type: web
+    name: aideo-backend
+    runtime: python
+    rootDir: backend
+    plan: free
+    buildCommand: pip install -r requirements.txt && python -c "import imageio_ffmpeg; print(imageio_ffmpeg.get_ffmpeg_exe())"
+    startCommand: uvicorn main:app --host 0.0.0.0 --port $PORT --limit-concurrency 20
+    healthCheckPath: /api/health
+    autoDeploy: true
+    envVars:
+      - key: PYTHON_VERSION
+        value: 3.11.12
+      - key: APP_ENV
+        value: production
+      - key: LOG_LEVEL
+        value: INFO
+      - key: FRONTEND_ORIGIN
+        sync: false
+      - key: B2_ENDPOINT_URL
+        sync: false
+      - key: B2_REGION
+        sync: false
+      - key: B2_BUCKET_NAME
+        sync: false
+      - key: B2_ACCESS_KEY_ID
+        sync: false
+      - key: B2_SECRET_ACCESS_KEY
+        sync: false
+      - key: GROQ_API_KEY
+        sync: false
+      - key: PIXABAY_API_KEY
+        sync: false
+      - key: MAX_UPLOAD_SIZE_MB
+        value: "250"
+      - key: MAX_CONCURRENT_JOBS
+        value: "1"
+      - key: PRESIGNED_URL_EXPIRY_SECONDS
+        value: "900"
+      - key: MAX_VIDEO_DURATION_SECONDS
+        value: "600"
