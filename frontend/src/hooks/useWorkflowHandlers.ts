@@ -1,0 +1,539 @@
+import { useCallback, useEffect, useRef } from "react";
+import { useNavigate } from "react-router-dom";
+import { useAppStore } from "@/store/useAppStore";
+import { uploadAssetToB2 } from "@/services/uploadService";
+import {
+  getProcessingStatus,
+  startVideoProcessing,
+} from "@/services/processingService";
+import {
+  getVideoDetail,
+  getVideoDownloadUrl,
+  triggerFileDownload,
+} from "@/services/videoService";
+import {
+  calculatePlacements,
+  generateKeywords,
+  getBrollJobStatus,
+  searchManualStock,
+  searchSuggestedStock,
+  startBrollCompose,
+  startTranscriptionJob,
+} from "@/services/brollService";
+import type { EditorActionHandlers } from "@/pages/EditorPage";
+import type { BrollActionHandlers } from "@/pages/BrollPage";
+import type { PreviewActionHandlers } from "@/pages/PreviewPage";
+
+function sleep(ms: number) {
+  return new Promise((resolve) => setTimeout(resolve, ms));
+}
+
+export function useEditorWorkflow(): EditorActionHandlers {
+  const mountedRef = useRef(true);
+  useEffect(() => {
+    mountedRef.current = true;
+    return () => {
+      mountedRef.current = false;
+    };
+  }, []);
+
+  const onUploadVideo = useCallback(async (file: File) => {
+    const store = useAppStore.getState();
+    store.setUploadProgress(0);
+    try {
+      const completed = await uploadAssetToB2(file, "video", (pct) => {
+        if (mountedRef.current) {
+          useAppStore.getState().setUploadProgress(pct);
+        }
+      });
+      useAppStore.getState().setSourceVideo({
+        videoId: completed.video_id,
+        objectKey: completed.object_key,
+        filename: completed.filename,
+        sizeBytes: completed.size_bytes,
+        contentType: completed.content_type,
+        previewUrl: completed.preview_url,
+        metadata: completed.metadata,
+        isProcessed: false,
+      });
+    } finally {
+      if (mountedRef.current) {
+        useAppStore.getState().setUploadProgress(null);
+      }
+    }
+  }, []);
+
+  const onUploadBgImage = useCallback(async (file: File) => {
+    const completed = await uploadAssetToB2(file, "background_image");
+    const previewLocalUrl = URL.createObjectURL(file);
+    useAppStore.getState().setBackgroundImage({
+      videoId: completed.video_id,
+      objectKey: completed.object_key,
+      filename: completed.filename,
+      sizeBytes: completed.size_bytes,
+      previewLocalUrl,
+    });
+  }, []);
+
+  const onProcessVideo = useCallback(async () => {
+    const { sourceVideo, effect, blurLevel, backgroundImage, processingStatus } =
+      useAppStore.getState();
+
+    if (!sourceVideo || processingStatus === "queued" || processingStatus === "processing") {
+      return;
+    }
+
+    const setProcessing = useAppStore.getState().setProcessingState;
+    setProcessing({
+      processingStatus: "queued",
+      processingProgress: 0,
+      processingMessage: "Starting processing job...",
+      processingError: null,
+    });
+
+    try {
+      const job = await startVideoProcessing({
+        video_id: sourceVideo.videoId,
+        effect,
+        blur_level: blurLevel,
+        background_image_key:
+          effect === "replace" ? backgroundImage?.objectKey ?? null : null,
+      });
+
+      setProcessing({
+        processingJobId: job.job_id,
+        processingStatus: job.status,
+        processingProgress: job.progress,
+        processingMessage: job.message,
+      });
+
+      while (mountedRef.current) {
+        await sleep(1200);
+        const latest = await getProcessingStatus(job.job_id);
+        if (!mountedRef.current) break;
+
+        setProcessing({
+          processingStatus: latest.status,
+          processingProgress: latest.progress,
+          processingMessage: latest.message,
+          processingError: latest.error,
+        });
+
+        if (latest.status === "completed" && latest.output_video_id) {
+          const detail = await getVideoDetail(latest.output_video_id);
+          useAppStore.getState().setProcessedVideo({
+            videoId: detail.video_id,
+            objectKey: detail.filename,
+            filename: detail.filename,
+            downloadFilename: detail.download_filename,
+            sizeBytes: detail.size_bytes,
+            contentType: detail.content_type,
+            previewUrl: detail.preview_url,
+            metadata: detail.metadata,
+            isProcessed: true,
+            effectApplied: detail.effect_applied,
+          });
+          break;
+        }
+        if (latest.status === "failed") {
+          break;
+        }
+      }
+    } catch (err) {
+      if (mountedRef.current) {
+        setProcessing({
+          processingStatus: "failed",
+          processingMessage: "Video processing failed.",
+          processingError: err instanceof Error ? err.message : "Processing failed.",
+        });
+      }
+    }
+  }, []);
+
+  const onDownloadProcessed = useCallback(async () => {
+    const { processedVideo } = useAppStore.getState();
+    if (!processedVideo) return;
+    const dl = await getVideoDownloadUrl(processedVideo.videoId);
+    triggerFileDownload(dl.download_url, dl.filename);
+  }, []);
+
+  const onRefreshVideoUrls = useCallback(async () => {
+    const { sourceVideo, processedVideo } = useAppStore.getState();
+    if (sourceVideo) {
+      const detail = await getVideoDetail(sourceVideo.videoId);
+      useAppStore.setState((s) => ({
+        sourceVideo: s.sourceVideo
+          ? { ...s.sourceVideo, previewUrl: detail.preview_url, metadata: detail.metadata }
+          : null,
+      }));
+    }
+    if (processedVideo) {
+      const detail = await getVideoDetail(processedVideo.videoId);
+      useAppStore.setState((s) => ({
+        processedVideo: s.processedVideo
+          ? { ...s.processedVideo, previewUrl: detail.preview_url, metadata: detail.metadata }
+          : null,
+      }));
+    }
+  }, []);
+
+  return {
+    onUploadVideo,
+    onUploadBgImage,
+    onProcessVideo,
+    onDownloadProcessed,
+    onRefreshVideoUrls,
+  };
+}
+
+export function useBrollWorkflow(): BrollActionHandlers {
+  const navigate = useNavigate();
+  const mountedRef = useRef(true);
+  useEffect(() => {
+    mountedRef.current = true;
+    return () => {
+      mountedRef.current = false;
+    };
+  }, []);
+
+  const getActiveVideo = () => {
+    const { brollTargetVideo, processedVideo } = useAppStore.getState();
+    return brollTargetVideo ?? processedVideo;
+  };
+
+  const getTotalDuration = () => {
+    const video = getActiveVideo();
+    const { transcript } = useAppStore.getState();
+    if (video?.metadata?.duration && video.metadata.duration > 0) {
+      return video.metadata.duration;
+    }
+    if (transcript && transcript.length > 0) {
+      return Math.max(...transcript.map((s) => s.end));
+    }
+    return 0;
+  };
+
+  const onUploadBrollVideo = useCallback(async (file: File) => {
+    const completed = await uploadAssetToB2(file, "video");
+    useAppStore.getState().setBrollTargetVideo({
+      videoId: completed.video_id,
+      objectKey: completed.object_key,
+      filename: completed.filename,
+      sizeBytes: completed.size_bytes,
+      contentType: completed.content_type,
+      previewUrl: completed.preview_url,
+      metadata: completed.metadata,
+      isProcessed: false,
+    });
+  }, []);
+
+  const onTranscribe = useCallback(async () => {
+    const activeVideo = getActiveVideo();
+    const setTr = useAppStore.getState().setBrollTranscriptionState;
+    if (!activeVideo) {
+      setTr({
+        brollTranscriptionError:
+          "Please select or upload a video before creating a transcript.",
+      });
+      return;
+    }
+
+    setTr({
+      brollTranscriptionStatus: "queued",
+      brollTranscriptionProgress: 0,
+      brollTranscriptionMessage: "Starting transcription...",
+      brollTranscriptionError: null,
+    });
+
+    try {
+      const job = await startTranscriptionJob(activeVideo.videoId);
+      setTr({
+        brollTranscriptionJobId: job.job_id,
+        brollTranscriptionStatus: job.status,
+        brollTranscriptionProgress: job.progress,
+        brollTranscriptionMessage: job.message,
+      });
+
+      while (mountedRef.current) {
+        await sleep(1200);
+        const latest = await getBrollJobStatus(job.job_id);
+        if (!mountedRef.current) break;
+
+        setTr({
+          brollTranscriptionStatus: latest.status,
+          brollTranscriptionProgress: latest.progress,
+          brollTranscriptionMessage: latest.message,
+          brollTranscriptionError: latest.error,
+          transcript: latest.segments ?? useAppStore.getState().transcript,
+        });
+
+        if (latest.status === "completed" || latest.status === "failed") {
+          break;
+        }
+      }
+    } catch (err) {
+      if (mountedRef.current) {
+        setTr({
+          brollTranscriptionStatus: "failed",
+          brollTranscriptionError:
+            err instanceof Error ? err.message : "Transcription failed.",
+        });
+      }
+    }
+  }, []);
+
+  const onGenerateKeywords = useCallback(async () => {
+    const { transcript, setKeywordsState } = useAppStore.getState();
+    if (!transcript || transcript.length === 0) {
+      setKeywordsState(
+        null,
+        "Please generate a video transcript before generating keywords."
+      );
+      return;
+    }
+    try {
+      const kws = await generateKeywords(transcript);
+      setKeywordsState(kws, null);
+    } catch (err) {
+      setKeywordsState(null, err instanceof Error ? err.message : "Keyword generation failed.");
+    }
+  }, []);
+
+  const onSearchSuggested = useCallback(async () => {
+    const { keywords, transcript, setSuggestedState } = useAppStore.getState();
+    if (!keywords || keywords.length === 0) {
+      setSuggestedState(
+        null,
+        "Please generate AI keywords in Step 2 before searching for stock footage."
+      );
+      return;
+    }
+    try {
+      const clips = await searchSuggestedStock({
+        keywords,
+        transcript,
+        video_duration: getTotalDuration(),
+      });
+      setSuggestedState(clips, null);
+    } catch (err) {
+      setSuggestedState(
+        null,
+        err instanceof Error ? err.message : "Stock footage search failed."
+      );
+    }
+  }, []);
+
+  const onSearchManual = useCallback(async (query: string) => {
+    const cleaned = query.trim();
+    const { transcript, setManualState } = useAppStore.getState();
+    if (!cleaned) {
+      setManualState("", null, "Please enter search keywords before searching for stock footage.");
+      return;
+    }
+    try {
+      const clips = await searchManualStock({
+        query: cleaned,
+        transcript,
+        video_duration: getTotalDuration(),
+      });
+      setManualState(cleaned, clips, null);
+    } catch (err) {
+      setManualState(
+        cleaned,
+        null,
+        err instanceof Error ? err.message : "Manual stock footage search failed."
+      );
+    }
+  }, []);
+
+  const onSyncPlacements = useCallback(async () => {
+    const { selectedClips, transcript, placements, setPlacements } =
+      useAppStore.getState();
+    if (selectedClips.length === 0) {
+      setPlacements([]);
+      return;
+    }
+    const existingById = new Map(placements.map((p) => [String(p.clip.id), p]));
+    try {
+      const computed = await calculatePlacements({
+        clips: selectedClips,
+        transcript,
+        video_duration: getTotalDuration(),
+      });
+      const merged = computed.map((item) => {
+        const prev = existingById.get(String(item.clip.id));
+        if (prev && prev.start < prev.end) {
+          return { ...item, start: prev.start, end: prev.end, duration: prev.duration };
+        }
+        return item;
+      });
+      setPlacements(merged);
+    } catch {
+      // Fallback default interval if backend placement preview fails temporarily
+      const fallback = selectedClips.map((c, idx) => {
+        const prev = existingById.get(String(c.id));
+        if (prev) return prev;
+        const start = idx * 3;
+        const end = start + 3;
+        return {
+          clip: c,
+          start,
+          end,
+          duration: 3,
+          segment_index: idx,
+          text: c.suggested_placement?.text || "Custom timeline placement",
+        };
+      });
+      setPlacements(fallback);
+    }
+  }, []);
+
+  const onComposeBroll = useCallback(async () => {
+    const activeVideo = getActiveVideo();
+    const { placements, brollComposeStatus, setBrollComposeState, setBrollOutputVideo } =
+      useAppStore.getState();
+
+    if (!activeVideo || placements.length === 0) return;
+    if (brollComposeStatus === "queued" || brollComposeStatus === "processing") return;
+
+    const invalid = placements.some((p) => p.start >= p.end);
+    if (invalid) {
+      setBrollComposeState({
+        brollComposeError: "Start timestamp must be strictly before End timestamp.",
+      });
+      return;
+    }
+
+    setBrollComposeState({
+      brollComposeStatus: "queued",
+      brollComposeProgress: 0,
+      brollComposeMessage: "Starting B-roll video composition...",
+      brollComposeError: null,
+    });
+
+    try {
+      const job = await startBrollCompose({
+        video_id: activeVideo.videoId,
+        placements: placements.map((p) => ({
+          clip: p.clip,
+          start: p.start,
+          end: p.end,
+        })),
+      });
+
+      setBrollComposeState({
+        brollComposeJobId: job.job_id,
+        brollComposeStatus: job.status,
+        brollComposeProgress: job.progress,
+        brollComposeMessage: job.message,
+      });
+
+      while (mountedRef.current) {
+        await sleep(1200);
+        const latest = await getBrollJobStatus(job.job_id);
+        if (!mountedRef.current) break;
+
+        setBrollComposeState({
+          brollComposeStatus: latest.status,
+          brollComposeProgress: latest.progress,
+          brollComposeMessage: latest.message,
+          brollComposeError: latest.error,
+        });
+
+        if (latest.status === "completed" && latest.output_video_id) {
+          const detail = await getVideoDetail(latest.output_video_id);
+          setBrollOutputVideo({
+            videoId: detail.video_id,
+            objectKey: detail.filename,
+            filename: detail.filename,
+            downloadFilename: detail.download_filename,
+            sizeBytes: detail.size_bytes,
+            contentType: detail.content_type,
+            previewUrl: detail.preview_url,
+            metadata: detail.metadata,
+            isProcessed: true,
+            effectApplied: detail.effect_applied,
+          });
+          navigate("/preview");
+          break;
+        }
+        if (latest.status === "failed") {
+          break;
+        }
+      }
+    } catch (err) {
+      if (mountedRef.current) {
+        setBrollComposeState({
+          brollComposeStatus: "failed",
+          brollComposeError:
+            err instanceof Error ? err.message : "B-roll video composition failed.",
+        });
+      }
+    }
+  }, [navigate]);
+
+  const onRefreshBrollVideoUrl = useCallback(async () => {
+    const activeVideo = getActiveVideo();
+    if (!activeVideo) return;
+    const detail = await getVideoDetail(activeVideo.videoId);
+    useAppStore.setState((s) => ({
+      brollTargetVideo:
+        s.brollTargetVideo?.videoId === activeVideo.videoId
+          ? { ...s.brollTargetVideo, previewUrl: detail.preview_url }
+          : s.brollTargetVideo,
+      processedVideo:
+        s.processedVideo?.videoId === activeVideo.videoId
+          ? { ...s.processedVideo, previewUrl: detail.preview_url }
+          : s.processedVideo,
+    }));
+  }, []);
+
+  return {
+    onUploadBrollVideo,
+    onTranscribe,
+    onGenerateKeywords,
+    onSearchSuggested,
+    onSearchManual,
+    onSyncPlacements,
+    onComposeBroll,
+    onRefreshBrollVideoUrl,
+  };
+}
+
+export function usePreviewWorkflow(): PreviewActionHandlers {
+  const onDownloadVideo = useCallback(async (videoId: string) => {
+    const dl = await getVideoDownloadUrl(videoId);
+    triggerFileDownload(dl.download_url, dl.filename);
+  }, []);
+
+  const onRefreshPreviewUrls = useCallback(async () => {
+    const { sourceVideo, processedVideo, brollOutputVideo } = useAppStore.getState();
+    if (sourceVideo) {
+      const detail = await getVideoDetail(sourceVideo.videoId);
+      useAppStore.setState((s) => ({
+        sourceVideo: s.sourceVideo ? { ...s.sourceVideo, previewUrl: detail.preview_url } : null,
+      }));
+    }
+    if (processedVideo) {
+      const detail = await getVideoDetail(processedVideo.videoId);
+      useAppStore.setState((s) => ({
+        processedVideo: s.processedVideo
+          ? { ...s.processedVideo, previewUrl: detail.preview_url }
+          : null,
+      }));
+    }
+    if (brollOutputVideo) {
+      const detail = await getVideoDetail(brollOutputVideo.videoId);
+      useAppStore.setState((s) => ({
+        brollOutputVideo: s.brollOutputVideo
+          ? { ...s.brollOutputVideo, previewUrl: detail.preview_url }
+          : null,
+      }));
+    }
+  }, []);
+
+  return {
+    onDownloadVideo,
+    onRefreshPreviewUrls,
+  };
+}
