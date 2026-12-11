@@ -115,11 +115,23 @@ def test_file_validation_rejects_invalid_type_and_oversize(test_context):
         json={
             "filename": "huge.mp4",
             "content_type": "video/mp4",
-            "size_bytes": 500 * 1024 * 1024,
+            "size_bytes": 1073741825,
             "asset_kind": "video",
         },
     )
     assert oversize.status_code == 400
+
+    exact_1gb = client.post(
+        "/api/uploads/multipart/init",
+        json={
+            "filename": "exact_1gb.mp4",
+            "content_type": "video/mp4",
+            "size_bytes": 1073741824,
+            "asset_kind": "video",
+        },
+    )
+    assert exact_1gb.status_code == 200
+    assert exact_1gb.json()["total_parts"] == 64
 
 
 def test_complete_upload_missing_object_returns_404(test_context):
@@ -148,3 +160,163 @@ def test_clean_download_filename():
         generate_clean_download_filename("broll_Demo_20261112_081146_a1b2c3.mp4")
         == "broll_Demo.mp4"
     )
+
+
+def test_multipart_upload_init_presign_complete_and_abort(test_context):
+    client = test_context["client"]
+    objects = test_context["objects"]
+    size_500mb = 500 * 1024 * 1024
+
+    # 1. Init multipart upload
+    init_resp = client.post(
+        "/api/uploads/multipart/init",
+        json={
+            "filename": "lecture_500mb.mp4",
+            "content_type": "video/mp4",
+            "size_bytes": size_500mb,
+            "asset_kind": "video",
+        },
+    )
+    assert init_resp.status_code == 200
+    init_data = init_resp.json()
+    assert init_data["total_parts"] == 32
+    assert init_data["part_size_bytes"] == 16 * 1024 * 1024
+
+    # 2. Presign individual part URL
+    part_resp = client.post(
+        "/api/uploads/multipart/presign-part",
+        json={
+            "object_key": init_data["object_key"],
+            "b2_upload_id": init_data["b2_upload_id"],
+            "part_number": 1,
+        },
+    )
+    assert part_resp.status_code == 200
+    assert "partNumber=1" in part_resp.json()["upload_url"]
+
+    # Seed expected size for mock head_object verification
+    objects[init_data["object_key"]] = {
+        "size": size_500mb,
+        "content_type": "video/mp4",
+        "bytes": b"mock-500mb",
+    }
+
+    # 3. Complete multipart upload
+    parts = [{"part_number": i, "etag": f'"etag-{i}"'} for i in range(1, 33)]
+    comp_resp = client.post(
+        "/api/uploads/multipart/complete",
+        json={
+            "upload_id": init_data["upload_id"],
+            "video_id": init_data["video_id"],
+            "object_key": init_data["object_key"],
+            "b2_upload_id": init_data["b2_upload_id"],
+            "filename": "lecture_500mb.mp4",
+            "content_type": "video/mp4",
+            "size_bytes": size_500mb,
+            "asset_kind": "video",
+            "parts": parts,
+        },
+    )
+    assert comp_resp.status_code == 200
+    comp_data = comp_resp.json()
+    assert comp_data["size_bytes"] == size_500mb
+    assert comp_data["preview_url"] is not None
+
+    # 4. Abort flow invalidates session cleanly
+    abort_init = client.post(
+        "/api/uploads/multipart/init",
+        json={
+            "filename": "aborted.mp4",
+            "content_type": "video/mp4",
+            "size_bytes": 32 * 1024 * 1024,
+            "asset_kind": "video",
+        },
+    ).json()
+    abort_resp = client.post(
+        "/api/uploads/multipart/abort",
+        json={
+            "object_key": abort_init["object_key"],
+            "b2_upload_id": abort_init["b2_upload_id"],
+        },
+    )
+    assert abort_resp.status_code == 200
+    assert abort_resp.json()["aborted"] is True
+
+    expired_complete = client.post(
+        "/api/uploads/multipart/complete",
+        json={
+            "upload_id": abort_init["upload_id"],
+            "video_id": abort_init["video_id"],
+            "object_key": abort_init["object_key"],
+            "b2_upload_id": abort_init["b2_upload_id"],
+            "filename": "aborted.mp4",
+            "content_type": "video/mp4",
+            "size_bytes": 32 * 1024 * 1024,
+            "asset_kind": "video",
+            "parts": [{"part_number": 1, "etag": '"e1"'}],
+        },
+    )
+    assert expired_complete.status_code == 404
+
+
+def test_video_validation_rejects_corrupt_header_and_excess_duration(test_context, monkeypatch):
+    client = test_context["client"]
+    storage = test_context["storage"]
+    objects = test_context["objects"]
+
+    presign = client.post(
+        "/api/uploads/presign",
+        json={
+            "filename": "fake_video.mp4",
+            "content_type": "video/mp4",
+            "size_bytes": 4096,
+            "asset_kind": "video",
+        },
+    ).json()
+
+    # Spoofed executable disguised as .mp4
+    objects[presign["object_key"]] = {"size": 4096, "content_type": "video/mp4"}
+
+    class _FakeBody:
+        def __init__(self, data: bytes):
+            self._data = data
+
+        def read(self):
+            return self._data
+
+    storage.client.get_object.return_value = {"Body": _FakeBody(b"MZ\x90\x00not_an_mp4_header!")}
+    bad_header = client.post(
+        "/api/uploads/complete",
+        json={
+            "upload_id": presign["upload_id"],
+            "video_id": presign["video_id"],
+            "object_key": presign["object_key"],
+            "filename": "fake_video.mp4",
+            "content_type": "video/mp4",
+            "size_bytes": 4096,
+            "asset_kind": "video",
+        },
+    )
+    assert bad_header.status_code == 400
+    assert "container header" in bad_header.json()["detail"].lower()
+
+    # Valid MP4 ftyp header, but duration exceeds MAX_VIDEO_DURATION_SECONDS
+    storage.client.get_object.return_value = {"Body": _FakeBody(b"\x00\x00\x00\x18ftypmp42\x00\x00\x00\x00")}
+    monkeypatch.setattr(
+        "services.video_service.get_video_metadata",
+        lambda _url: {"width": 1920, "height": 1080, "fps": 30.0, "total_frames": 30000, "duration": 1000.0},
+    )
+    too_long = client.post(
+        "/api/uploads/complete",
+        json={
+            "upload_id": presign["upload_id"],
+            "video_id": presign["video_id"],
+            "object_key": presign["object_key"],
+            "filename": "fake_video.mp4",
+            "content_type": "video/mp4",
+            "size_bytes": 4096,
+            "asset_kind": "video",
+        },
+    )
+    assert too_long.status_code == 400
+    assert "maximum processing limit" in too_long.json()["detail"].lower()

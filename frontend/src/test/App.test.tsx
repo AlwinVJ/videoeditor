@@ -10,9 +10,25 @@ import { PreviewPage } from "@/pages/PreviewPage";
 import { SettingsPage } from "@/pages/SettingsPage";
 import { ErrorBoundary } from "@/components/common/ErrorBoundary";
 import { NotFoundPage } from "@/pages/NotFoundPage";
+import axios from "axios";
+import { apiClient } from "@/services/apiClient";
 import { isValidHealthResponse } from "@/services/healthService";
+import { UploadCancelledError, uploadAssetToB2 } from "@/services/uploadService";
 import { useAppStore } from "@/store/useAppStore";
 import * as healthService from "@/services/healthService";
+
+const MOCK_LIMITS = {
+  max_upload_size_mb: 1024,
+  max_upload_size_bytes: 1073741824,
+  max_upload_size_display: "1 GB",
+  max_concurrent_jobs: 2,
+  presigned_url_expiry_seconds: 900,
+  max_video_duration_seconds: 600,
+  multipart_threshold_bytes: 16 * 1024 * 1024,
+  multipart_part_size_bytes: 16 * 1024 * 1024,
+  allowed_video_extensions: [".avi", ".mov", ".mp4"],
+  allowed_image_extensions: [".jpeg", ".jpg", ".png"],
+};
 
 describe("AIdeo Frontend Application", () => {
   beforeEach(() => {
@@ -22,20 +38,44 @@ describe("AIdeo Frontend Application", () => {
       status: "ok",
       app_name: "AIdeo API",
       environment: "test",
+      checked_at: "2026-12-11T19:00:00Z",
       services: {
         storage_configured: true,
         groq_configured: true,
         pixabay_configured: true,
         ffmpeg_available: true,
       },
-      limits: {
-        max_upload_size_mb: 250,
-        max_concurrent_jobs: 2,
-        presigned_url_expiry_seconds: 900,
-        max_video_duration_seconds: 600,
+      service_details: {
+        storage: {
+          status: "connected",
+          configured: true,
+          available: true,
+          message: "Backblaze B2 bucket is reachable.",
+        },
+        groq: {
+          status: "configured",
+          configured: true,
+          available: true,
+          message: "GROQ_API_KEY configured.",
+        },
+        pixabay: {
+          status: "configured",
+          configured: true,
+          available: true,
+          message: "PIXABAY_API_KEY configured.",
+        },
+        ffmpeg: {
+          status: "connected",
+          configured: true,
+          available: true,
+          version: "7.1",
+          message: "FFmpeg ready (7.1).",
+        },
       },
+      limits: MOCK_LIMITS,
       warnings: [],
     });
+    vi.spyOn(healthService, "fetchLimitsConfig").mockResolvedValue(MOCK_LIMITS);
   });
 
   function renderWithRouter(initialEntry = "/", extraProps?: {
@@ -341,10 +381,142 @@ describe("AIdeo Frontend Application", () => {
       },
     ]);
 
-    await waitFor(() => {
-      expect(screen.getByText("Generate B-roll").closest("button")).not.toBeDisabled();
-    });
+    expect(screen.getByText("Generate B-roll").closest("button")).not.toBeDisabled();
     fireEvent.click(screen.getByText("Generate B-roll"));
     expect(onComposeBroll).toHaveBeenCalledTimes(1);
+  });
+
+  it("enforces exact 1 GB upload limit without allocating large files", async () => {
+    const mockUpload = vi.fn().mockResolvedValue(undefined);
+    const { container } = renderWithRouter("/editor", {
+      editorHandlers: {
+        onUploadVideo: mockUpload,
+        onUploadBgImage: vi.fn(),
+        onProcessVideo: vi.fn(),
+        onDownloadProcessed: vi.fn(),
+        onRefreshVideoUrls: vi.fn(),
+      },
+    });
+
+    await waitFor(() => {
+      expect(screen.getByText(/up to 1 GB/i)).toBeInTheDocument();
+    });
+
+    const fileInput = container.querySelector('input[type="file"]') as HTMLInputElement;
+
+    // 1 byte over 1 GB (1,073,741,825) is rejected locally
+    const oversizedFile = new File(["stub"], "too_big.mp4", { type: "video/mp4" });
+    Object.defineProperty(oversizedFile, "size", { value: 1073741825 });
+    fireEvent.change(fileInput, { target: { files: [oversizedFile] } });
+    expect(screen.getByText(/exceeds maximum size limit of 1 GB/i)).toBeInTheDocument();
+    expect(mockUpload).not.toHaveBeenCalled();
+
+    // Exact 1 GB (1,073,741,824) is accepted
+    const exact1GbFile = new File(["stub"], "exact_1gb.mp4", { type: "video/mp4" });
+    Object.defineProperty(exact1GbFile, "size", { value: 1073741824 });
+    fireEvent.change(fileInput, { target: { files: [exact1GbFile] } });
+    await waitFor(() => expect(mockUpload).toHaveBeenCalledWith(exact1GbFile));
+  });
+
+  it("handles multipart upload retries, aggregate progress, and abort cancellation", async () => {
+    const postSpy = vi.spyOn(apiClient, "post").mockImplementation(async (url) => {
+      if (url === "/api/uploads/multipart/init") {
+        return {
+          data: {
+            upload_id: "upl_1",
+            video_id: "vid_m1",
+            object_key: "uploads/vid_m1/original.mp4",
+            b2_upload_id: "b2_1",
+            part_size_bytes: 16 * 1024 * 1024,
+            total_parts: 2,
+            expires_in_seconds: 900,
+          },
+        } as never;
+      }
+      if (url === "/api/uploads/multipart/presign-part") {
+        return {
+          data: {
+            object_key: "uploads/vid_m1/original.mp4",
+            b2_upload_id: "b2_1",
+            part_number: 1,
+            upload_url: "https://b2-mock/part",
+            expires_in_seconds: 900,
+          },
+        } as never;
+      }
+      if (url === "/api/uploads/multipart/complete") {
+        return {
+          data: {
+            video_id: "vid_m1",
+            object_key: "uploads/vid_m1/original.mp4",
+            asset_kind: "video",
+            status: "uploaded",
+            filename: "large.mp4",
+            size_bytes: 20 * 1024 * 1024,
+            content_type: "video/mp4",
+            preview_url: "https://b2-mock/preview.mp4",
+            metadata: null,
+          },
+        } as never;
+      }
+      return { data: { aborted: true } } as never;
+    });
+
+    let putAttempt = 0;
+    const putSpy = vi.spyOn(axios, "put").mockImplementation(async (_url, _data, cfg) => {
+      putAttempt += 1;
+      if (putAttempt === 1) {
+        throw new Error("Transient part failure");
+      }
+      cfg?.onUploadProgress?.({ loaded: 10 * 1024 * 1024, total: 10 * 1024 * 1024 } as never);
+      return { headers: { etag: `"etag-${putAttempt}"` } } as never;
+    });
+
+    const largeFile = new File(["chunk"], "large.mp4", { type: "video/mp4" });
+    Object.defineProperty(largeFile, "size", { value: 20 * 1024 * 1024 });
+    const progressEvents: number[] = [];
+
+    const completed = await uploadAssetToB2(largeFile, "video", {
+      onProgress: (pct) => progressEvents.push(pct),
+    });
+
+    expect(completed.video_id).toBe("vid_m1");
+    expect(putAttempt).toBe(3); // Part 1 failed once and retried + Part 2 succeeded
+    expect(progressEvents[progressEvents.length - 1]).toBe(100);
+
+    // Verify abort cancels and posts /api/uploads/multipart/abort
+    const abortCtrl = new AbortController();
+    putSpy.mockImplementationOnce(async () => {
+      abortCtrl.abort();
+      throw new axios.Cancel("Cancelled");
+    });
+    await expect(
+      uploadAssetToB2(largeFile, "video", { signal: abortCtrl.signal })
+    ).rejects.toBeInstanceOf(UploadCancelledError);
+    expect(postSpy).toHaveBeenCalledWith("/api/uploads/multipart/abort", {
+      object_key: "uploads/vid_m1/original.mp4",
+      b2_upload_id: "b2_1",
+    });
+  });
+
+  it("displays Settings diagnostics, 1 GB limits, and Check Backend Health button", async () => {
+    renderWithRouter("/settings");
+
+    await waitFor(() => {
+      expect(screen.getByText("Online")).toBeInTheDocument();
+      expect(screen.getByText(/1 GB \(1,073,741,824 bytes\)/)).toBeInTheDocument();
+      expect(screen.getByText("7.1")).toBeInTheDocument();
+      expect(screen.getAllByText("Connected").length).toBeGreaterThanOrEqual(2);
+      expect(screen.getAllByText("Configured").length).toBeGreaterThanOrEqual(2);
+    });
+
+    fireEvent.click(screen.getByText("Check Backend Health"));
+    await waitFor(() => {
+      expect(healthService.fetchBackendHealth).toHaveBeenCalledWith(true);
+      expect(healthService.fetchLimitsConfig).toHaveBeenCalled();
+    });
+
+    fireEvent.click(screen.getByText("Reset Client Workspace State"));
+    expect(screen.getByText(/Cloud objects in Backblaze B2 remain untouched/i)).toBeInTheDocument();
   });
 });

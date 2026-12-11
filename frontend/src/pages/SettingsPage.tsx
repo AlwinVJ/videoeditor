@@ -299,7 +299,7 @@ export function SettingsPage() {
                 <span className="text-[#8D91A5]">Maximum Upload Size</span>
                 <span className="font-semibold text-white">
                   {uploadLimitLabel && uploadLimitBytes
-                    ? `${uploadLimitLabel} (${uploadLimitBytes.toLocaleString()} bytes)`
+                    ? `${uploadLimitLabel} (${uploadLimitBytes.toLocaleString("en-US")} bytes)`
                     : "Unavailable"}
                 </span>
               </div>

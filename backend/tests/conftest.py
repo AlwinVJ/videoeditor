@@ -42,7 +42,7 @@ def isolated_env(tmp_path):
         B2_SECRET_ACCESS_KEY="test_secret_key",
         GROQ_API_KEY="gsk_test_mock_key",
         PIXABAY_API_KEY="pixabay_test_mock_key",
-        MAX_UPLOAD_SIZE_MB=250,
+        MAX_UPLOAD_SIZE_MB=1024,
         MAX_CONCURRENT_JOBS=2,
         PRESIGNED_URL_EXPIRY_SECONDS=900,
         MAX_VIDEO_DURATION_SECONDS=600.0,
@@ -54,13 +54,54 @@ def isolated_env(tmp_path):
 def mock_b2_store():
     """In-memory simulated Backblaze B2 bucket backing mocked boto3 S3 client."""
     objects = {}
+    multipart_uploads = {}
     s3 = MagicMock()
 
     def generate_presigned_url(ClientMethod, Params=None, ExpiresIn=900):
         Params = Params or {}
         key = Params.get("Key", "")
+        if ClientMethod == "upload_part":
+            part_num = Params.get("PartNumber", 1)
+            return f"https://b2-mock.backblazeb2.com/part/{key}?partNumber={part_num}&expires={ExpiresIn}"
         action = "put" if ClientMethod == "put_object" else "get"
         return f"https://b2-mock.backblazeb2.com/{action}/{key}?expires={ExpiresIn}"
+
+    def create_multipart_upload(Bucket, Key, ContentType="video/mp4"):
+        upload_id = f"mpu_{len(multipart_uploads) + 1}"
+        multipart_uploads[upload_id] = {
+            "key": Key,
+            "content_type": ContentType,
+            "expected_size": 0,
+        }
+        return {"UploadId": upload_id}
+
+    def complete_multipart_upload(Bucket, Key, UploadId, MultipartUpload):
+        from botocore.exceptions import ClientError
+
+        session = multipart_uploads.pop(UploadId, None)
+        if not session or session["key"] != Key:
+            raise ClientError(
+                {"Error": {"Code": "NoSuchUpload", "Message": "Upload not found"}},
+                "CompleteMultipartUpload",
+            )
+        parts = (MultipartUpload or {}).get("Parts", [])
+        if not parts:
+            raise ClientError(
+                {"Error": {"Code": "InvalidPart", "Message": "No parts supplied"}},
+                "CompleteMultipartUpload",
+            )
+        # Preserve mocked uploaded size if pre-seeded in tests; default to part count * 16 MiB
+        existing = objects.get(Key, {})
+        objects[Key] = {
+            "size": existing.get("size", len(parts) * 16 * 1024 * 1024),
+            "content_type": session["content_type"],
+            "bytes": existing.get("bytes", b"mock-multipart-video"),
+        }
+        return {"ETag": '"mock-mpu-etag"'}
+
+    def abort_multipart_upload(Bucket, Key, UploadId):
+        multipart_uploads.pop(UploadId, None)
+        return {}
 
     def head_object(Bucket, Key):
         if Key not in objects:
@@ -117,6 +158,9 @@ def mock_b2_store():
         return {}
 
     s3.generate_presigned_url.side_effect = generate_presigned_url
+    s3.create_multipart_upload.side_effect = create_multipart_upload
+    s3.complete_multipart_upload.side_effect = complete_multipart_upload
+    s3.abort_multipart_upload.side_effect = abort_multipart_upload
     s3.head_object.side_effect = head_object
     s3.download_file.side_effect = download_file
     s3.upload_file.side_effect = upload_file

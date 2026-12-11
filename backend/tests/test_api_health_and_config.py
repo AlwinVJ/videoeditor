@@ -1,6 +1,9 @@
 import os
 import pytest
 
+from botocore.exceptions import ClientError
+
+from api.dependencies import get_app_settings, get_storage_service
 from config.settings import Settings
 from core.config import get_secret, mask_secret
 
@@ -12,9 +15,79 @@ def test_health_endpoint(test_context):
     body = resp.json()
     assert body["status"] == "ok"
     assert body["app_name"] == "AIdeo API"
+    assert "checked_at" in body
     assert body["services"]["storage_configured"] is True
     assert body["services"]["ffmpeg_available"] is True
-    assert "max_upload_size_mb" in body["limits"]
+    assert body["limits"]["max_upload_size_mb"] == 1024
+    assert body["limits"]["max_upload_size_bytes"] == 1073741824
+    assert body["limits"]["max_upload_size_display"] == "1 GB"
+    details = body["service_details"]
+    assert details["storage"]["status"] == "connected"
+    assert details["groq"]["status"] == "configured"
+    assert details["pixabay"]["status"] == "configured"
+    assert details["ffmpeg"]["status"] == "connected"
+    assert details["ffmpeg"]["version"]
+
+
+def test_config_limits_endpoint(test_context):
+    client = test_context["client"]
+    resp = client.get("/api/config/limits")
+    assert resp.status_code == 200
+    data = resp.json()
+    assert data["max_upload_size_mb"] == 1024
+    assert data["max_upload_size_bytes"] == 1073741824
+    assert data["max_upload_size_display"] == "1 GB"
+    assert data["multipart_threshold_bytes"] == 16 * 1024 * 1024
+    assert data["multipart_part_size_bytes"] == 16 * 1024 * 1024
+    assert ".mp4" in data["allowed_video_extensions"]
+    assert ".png" in data["allowed_image_extensions"]
+
+
+def test_health_reports_missing_env_and_b2_failure_without_exposing_secrets(test_context):
+    client = test_context["client"]
+    app = client.app
+    storage = test_context["storage"]
+
+    # Case 1: Missing Groq & Pixabay keys, failing B2 head_bucket
+    broken_settings = Settings(
+        APP_ENV="test",
+        FRONTEND_ORIGIN="http://localhost:5173",
+        B2_ENDPOINT_URL="https://s3.us-west-004.backblazeb2.com",
+        B2_REGION="us-west-004",
+        B2_BUCKET_NAME="aideo-test-bucket",
+        B2_ACCESS_KEY_ID="secret_key_id_never_leak",
+        B2_SECRET_ACCESS_KEY="super_secret_app_key_never_leak",
+        GROQ_API_KEY=None,
+        PIXABAY_API_KEY=None,
+    )
+    storage.client.head_bucket.side_effect = ClientError(
+        {"Error": {"Code": "403", "Message": "Access Denied"}},
+        "HeadBucket",
+    )
+    app.dependency_overrides[get_app_settings] = lambda: broken_settings
+    resp = client.get("/api/health")
+    assert resp.status_code == 200
+    body = resp.json()
+    raw_text = resp.text
+    assert "super_secret_app_key_never_leak" not in raw_text
+    assert "secret_key_id_never_leak" not in raw_text
+    assert body["service_details"]["storage"]["status"] == "unavailable"
+    assert body["service_details"]["groq"]["status"] == "not_configured"
+    assert body["service_details"]["pixabay"]["status"] == "not_configured"
+    assert body["services"]["storage_configured"] is False
+
+
+def test_cors_allows_configured_origin(test_context):
+    client = test_context["client"]
+    resp = client.options(
+        "/api/config/limits",
+        headers={
+            "Origin": "http://localhost:5173",
+            "Access-Control-Request-Method": "GET",
+        },
+    )
+    assert resp.status_code == 200
+    assert resp.headers.get("access-control-allow-origin") == "http://localhost:5173"
 
 
 def test_production_wildcard_cors_rejected():
