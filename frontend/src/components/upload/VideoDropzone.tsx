@@ -16,6 +16,7 @@ interface VideoDropzoneProps {
   buttonLabel?: string;
   disabled?: boolean;
   uploadProgress?: number | null;
+  uploadStatusText?: string | null;
   selectedFile?: {
     filename: string;
     sizeBytes: number;
@@ -39,6 +40,7 @@ export function VideoDropzone({
   buttonLabel = "Choose File",
   disabled = false,
   uploadProgress = null,
+  uploadStatusText = null,
   selectedFile = null,
   kind = "video",
   compact = false,
@@ -166,7 +168,9 @@ export function VideoDropzone({
       {uploadProgress !== null && (
         <div className="space-y-2 rounded-xl border border-[#25283D] bg-[#0E0F17] p-3">
           <div className="flex items-center justify-between gap-2 text-xs">
-            <span className="font-medium text-[#C4B5FD]">Uploading directly to Backblaze B2...</span>
+            <span className="truncate font-medium text-[#C4B5FD]">
+              {uploadStatusText || "Uploading directly to Backblaze B2..."}
+            </span>
             <div className="flex items-center gap-2">
               <span className="font-mono text-[#9B82FF]">{uploadProgress}%</span>
               {onCancelUpload && (

@@ -24,7 +24,7 @@ import { useAppStore } from "@/store/useAppStore";
 import { formatDuration, formatUploadLimitLabel } from "@/utils/format";
 
 export interface BrollActionHandlers {
-  onUploadBrollVideo: (file: File, onProgress?: (pct: number) => void) => Promise<void>;
+  onUploadBrollVideo: (file: File, onProgress?: (pct: number, message?: string) => void) => Promise<void>;
   onCancelBrollUpload?: () => void;
   onTranscribe: () => Promise<void>;
   onGenerateKeywords: () => Promise<void>;
@@ -38,6 +38,7 @@ export interface BrollActionHandlers {
 export function BrollPage({ handlers }: { handlers?: BrollActionHandlers }) {
   const navigate = useNavigate();
   const [brollUploadPct, setBrollUploadPct] = useState<number | null>(null);
+  const [brollUploadStatus, setBrollUploadStatus] = useState<string | null>(null);
   const [uploadError, setUploadError] = useState<string | null>(null);
   const [manualInput, setManualInput] = useState("");
   const [clipTab, setClipTab] = useState<"suggested" | "manual">("suggested");
@@ -96,12 +97,17 @@ export function BrollPage({ handlers }: { handlers?: BrollActionHandlers }) {
     setUploadError(null);
     if (!handlers) return;
     setBrollUploadPct(0);
+    setBrollUploadStatus("Initializing Backblaze B2 upload...");
     try {
-      await handlers.onUploadBrollVideo(file, (pct) => setBrollUploadPct(pct));
+      await handlers.onUploadBrollVideo(file, (pct, message) => {
+        setBrollUploadPct(pct);
+        if (message) setBrollUploadStatus(message);
+      });
     } catch (err) {
       setUploadError(err instanceof Error ? err.message : "Upload failed");
     } finally {
       setBrollUploadPct(null);
+      setBrollUploadStatus(null);
     }
   };
 
@@ -195,6 +201,7 @@ export function BrollPage({ handlers }: { handlers?: BrollActionHandlers }) {
               compact
               disabled={isTranscribing || isComposing}
               uploadProgress={brollUploadPct}
+              uploadStatusText={brollUploadStatus}
               onFileSelected={handleUpload}
               onCancelUpload={handlers?.onCancelBrollUpload}
             />

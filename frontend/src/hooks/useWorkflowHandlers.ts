@@ -31,6 +31,7 @@ function sleep(ms: number) {
 export function useEditorWorkflow(): EditorActionHandlers {
   const mountedRef = useRef(true);
   const uploadAbortRef = useRef<AbortController | null>(null);
+  const uploadInFlightRef = useRef(false);
   useEffect(() => {
     mountedRef.current = true;
     return () => {
@@ -44,21 +45,24 @@ export function useEditorWorkflow(): EditorActionHandlers {
   }, []);
 
   const onUploadVideo = useCallback(async (file: File) => {
-    uploadAbortRef.current?.abort();
+    if (uploadInFlightRef.current) {
+      return;
+    }
+    uploadInFlightRef.current = true;
     const controller = new AbortController();
     uploadAbortRef.current = controller;
 
     const store = useAppStore.getState();
     const activeLimits = store.limitsConfig ?? store.backendHealth?.limits;
-    store.setUploadProgress(0);
+    store.setUploadProgress(0, "Initializing Backblaze B2 upload...");
     try {
       const completed = await uploadAssetToB2(file, "video", {
         signal: controller.signal,
         multipartThresholdBytes: activeLimits?.multipart_threshold_bytes,
         partSizeBytes: activeLimits?.multipart_part_size_bytes,
-        onProgress: (pct) => {
+        onStateChange: (state) => {
           if (mountedRef.current) {
-            useAppStore.getState().setUploadProgress(pct);
+            useAppStore.getState().setUploadProgress(state.progress, state.message);
           }
         },
       });
@@ -78,11 +82,12 @@ export function useEditorWorkflow(): EditorActionHandlers {
       }
       throw err;
     } finally {
+      uploadInFlightRef.current = false;
       if (uploadAbortRef.current === controller) {
         uploadAbortRef.current = null;
       }
       if (mountedRef.current) {
-        useAppStore.getState().setUploadProgress(null);
+        useAppStore.getState().setUploadProgress(null, null);
       }
     }
   }, []);
@@ -216,6 +221,7 @@ export function useBrollWorkflow(): BrollActionHandlers {
   const navigate = useNavigate();
   const mountedRef = useRef(true);
   const uploadAbortRef = useRef<AbortController | null>(null);
+  const uploadInFlightRef = useRef(false);
   useEffect(() => {
     mountedRef.current = true;
     return () => {
@@ -246,8 +252,11 @@ export function useBrollWorkflow(): BrollActionHandlers {
   }, []);
 
   const onUploadBrollVideo = useCallback(
-    async (file: File, onProgress?: (pct: number) => void) => {
-      uploadAbortRef.current?.abort();
+    async (file: File, onProgress?: (pct: number, message?: string) => void) => {
+      if (uploadInFlightRef.current) {
+        return;
+      }
+      uploadInFlightRef.current = true;
       const controller = new AbortController();
       uploadAbortRef.current = controller;
       const store = useAppStore.getState();
@@ -257,9 +266,9 @@ export function useBrollWorkflow(): BrollActionHandlers {
           signal: controller.signal,
           multipartThresholdBytes: activeLimits?.multipart_threshold_bytes,
           partSizeBytes: activeLimits?.multipart_part_size_bytes,
-          onProgress: (pct) => {
+          onStateChange: (state) => {
             if (mountedRef.current) {
-              onProgress?.(pct);
+              onProgress?.(state.progress, state.message);
             }
           },
         });
@@ -279,6 +288,7 @@ export function useBrollWorkflow(): BrollActionHandlers {
         }
         throw err;
       } finally {
+        uploadInFlightRef.current = false;
         if (uploadAbortRef.current === controller) {
           uploadAbortRef.current = null;
         }

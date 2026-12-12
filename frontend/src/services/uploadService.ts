@@ -14,6 +14,26 @@ const DEFAULT_PART_SIZE_BYTES = 16 * 1024 * 1024;
 const MAX_PART_RETRIES = 3;
 const MULTIPART_CONCURRENCY = 2;
 
+export type UploadPhase =
+  | "idle"
+  | "initializing"
+  | "uploading"
+  | "retrying"
+  | "completing"
+  | "completed"
+  | "failed"
+  | "cancelled";
+
+export interface UploadStatusState {
+  phase: UploadPhase;
+  progress: number;
+  completedParts: number;
+  totalParts: number;
+  activePart?: number;
+  attempt?: number;
+  message: string;
+}
+
 export class UploadCancelledError extends Error {
   constructor(message = "Upload cancelled.") {
     super(message);
@@ -21,8 +41,18 @@ export class UploadCancelledError extends Error {
   }
 }
 
+class MissingEtagCorsError extends Error {
+  constructor(partNumber: number) {
+    super(
+      `Missing ETag header for uploaded part ${partNumber}. Ensure Backblaze B2 bucket CORS exposes 'ETag' in exposeHeaders.`
+    );
+    this.name = "MissingEtagCorsError";
+  }
+}
+
 export interface UploadOptions {
   onProgress?: (percent: number) => void;
+  onStateChange?: (state: UploadStatusState) => void;
   signal?: AbortSignal;
   multipartThresholdBytes?: number;
   partSizeBytes?: number;
@@ -45,10 +75,47 @@ export function resolveContentType(file: File, assetKind: AssetKind): string {
 function isCanceledError(err: unknown, signal?: AbortSignal): boolean {
   if (signal?.aborted) return true;
   if (axios.isCancel(err)) return true;
-  if (err instanceof Error && (err.name === "CanceledError" || err.name === "AbortError" || err.name === "UploadCancelledError")) {
+  if (
+    err instanceof Error &&
+    (err.name === "CanceledError" || err.name === "AbortError" || err.name === "UploadCancelledError")
+  ) {
     return true;
   }
   return false;
+}
+
+function extractS3XmlField(raw: unknown, tag: string): string | null {
+  if (typeof raw !== "string") return null;
+  const match = raw.match(new RegExp(`<${tag}>([^<]+)</${tag}>`, "i"));
+  return match ? match[1].trim() : null;
+}
+
+export function extractStorageUploadErrorMessage(error: unknown, partNumber?: number): string {
+  if (error instanceof MissingEtagCorsError) {
+    return error.message;
+  }
+  const partPrefix = partNumber ? `Part ${partNumber} upload` : "Direct upload";
+
+  if (axios.isAxiosError(error)) {
+    if (!error.response) {
+      return `${partPrefix} to Backblaze B2 failed (blocked by B2 bucket CORS or network interruption). Verify Backblaze B2 bucket CORS allows 's3_put' from this origin and exposes 'ETag'.`;
+    }
+    const status = error.response.status;
+    const code = extractS3XmlField(error.response.data, "Code");
+    const msg = extractS3XmlField(error.response.data, "Message");
+    if (code && msg) {
+      return `${partPrefix} rejected by Backblaze B2 (${code}, HTTP ${status}): ${msg}`;
+    }
+    if (code) {
+      return `${partPrefix} rejected by Backblaze B2 (${code}, HTTP ${status}).`;
+    }
+    return `${partPrefix} to Backblaze B2 failed with HTTP ${status}.`;
+  }
+
+  if (error instanceof Error && error.message) {
+    return error.message;
+  }
+  return `${partPrefix} to Backblaze B2 failed.`;
 }
 
 function sleepWithAbort(ms: number, signal?: AbortSignal): Promise<void> {
@@ -75,55 +142,127 @@ async function uploadSinglePut(
   contentType: string,
   options: UploadOptions
 ): Promise<CompleteUploadResponse> {
-  const { onProgress, signal } = options;
+  const { onProgress, onStateChange, signal } = options;
 
   try {
-    const { data: presign } = await apiClient.post<PresignUploadResponse>(
-      "/api/uploads/presign",
-      {
-        filename: file.name,
-        content_type: contentType,
-        size_bytes: file.size,
-        asset_kind: assetKind,
-      },
-      { signal }
-    );
-
-    await axios.put(presign.upload_url, file, {
-      signal,
-      headers: {
-        "Content-Type": contentType,
-        ...presign.required_headers,
-      },
-      onUploadProgress: (evt) => {
-        if (onProgress && evt.total && evt.total > 0) {
-          const pct = Math.min(99, Math.round((evt.loaded / evt.total) * 100));
-          onProgress(pct);
-        }
-      },
+    onStateChange?.({
+      phase: "initializing",
+      progress: 0,
+      completedParts: 0,
+      totalParts: 1,
+      message: "Requesting presigned Backblaze B2 upload URL...",
     });
 
-    const { data: completed } = await apiClient.post<CompleteUploadResponse>(
-      "/api/uploads/complete",
-      {
-        upload_id: presign.upload_id,
-        video_id: presign.video_id,
-        object_key: presign.object_key,
-        filename: file.name,
-        content_type: contentType,
-        size_bytes: file.size,
-        asset_kind: assetKind,
-      },
-      { signal }
-    );
-
-    onProgress?.(100);
-    return completed;
-  } catch (err) {
-    if (isCanceledError(err, signal)) {
-      throw new UploadCancelledError();
+    let presign: PresignUploadResponse;
+    try {
+      const { data } = await apiClient.post<PresignUploadResponse>(
+        "/api/uploads/presign",
+        {
+          filename: file.name,
+          content_type: contentType,
+          size_bytes: file.size,
+          asset_kind: assetKind,
+        },
+        { signal }
+      );
+      presign = data;
+    } catch (err) {
+      if (isCanceledError(err, signal)) throw new UploadCancelledError();
+      throw new Error(extractApiErrorMessage(err, "Failed to initialize upload with backend."));
     }
-    throw new Error(extractApiErrorMessage(err, "Upload to Backblaze B2 failed."));
+
+    onStateChange?.({
+      phase: "uploading",
+      progress: 0,
+      completedParts: 0,
+      totalParts: 1,
+      activePart: 1,
+      message: "Uploading directly to Backblaze B2...",
+    });
+
+    try {
+      await axios.put(presign.upload_url, file, {
+        signal,
+        headers: {
+          "Content-Type": contentType,
+          ...presign.required_headers,
+        },
+        onUploadProgress: (evt) => {
+          if (evt.total && evt.total > 0) {
+            const pct = Math.min(99, Math.round((evt.loaded / evt.total) * 100));
+            onProgress?.(pct);
+            onStateChange?.({
+              phase: "uploading",
+              progress: pct,
+              completedParts: 0,
+              totalParts: 1,
+              activePart: 1,
+              message: "Uploading directly to Backblaze B2...",
+            });
+          }
+        },
+      });
+    } catch (err) {
+      if (isCanceledError(err, signal)) throw new UploadCancelledError();
+      throw new Error(extractStorageUploadErrorMessage(err));
+    }
+
+    onStateChange?.({
+      phase: "completing",
+      progress: 99,
+      completedParts: 1,
+      totalParts: 1,
+      message: "Verifying uploaded object in Backblaze B2...",
+    });
+
+    try {
+      const { data: completed } = await apiClient.post<CompleteUploadResponse>(
+        "/api/uploads/complete",
+        {
+          upload_id: presign.upload_id,
+          video_id: presign.video_id,
+          object_key: presign.object_key,
+          filename: file.name,
+          content_type: contentType,
+          size_bytes: file.size,
+          asset_kind: assetKind,
+        },
+        { signal }
+      );
+
+      onProgress?.(100);
+      onStateChange?.({
+        phase: "completed",
+        progress: 100,
+        completedParts: 1,
+        totalParts: 1,
+        message: "Upload complete.",
+      });
+      return completed;
+    } catch (err) {
+      if (isCanceledError(err, signal)) throw new UploadCancelledError();
+      throw new Error(extractApiErrorMessage(err, "Failed to confirm upload with backend."));
+    }
+  } catch (err) {
+    if (err instanceof UploadCancelledError) {
+      onStateChange?.({
+        phase: "cancelled",
+        progress: 0,
+        completedParts: 0,
+        totalParts: 1,
+        message: "Upload cancelled.",
+      });
+      throw err;
+    }
+    const msg = err instanceof Error ? err.message : "Upload to Backblaze B2 failed.";
+    onStateChange?.({
+      phase: "failed",
+      progress: 0,
+      completedParts: 0,
+      totalParts: 1,
+      message: msg,
+    });
+    throw new Error(msg);
   }
 }
 
@@ -132,16 +271,19 @@ async function uploadPartWithRetry(
   partNumber: number,
   initData: MultipartInitResponse,
   onPartProgress: (partNumber: number, loadedBytes: number) => void,
+  onRetrying: (partNumber: number, attempt: number) => void,
   signal?: AbortSignal
 ): Promise<MultipartPartInput> {
-  let lastError: unknown = null;
+  let lastErrorMessage = `Part ${partNumber} upload failed.`;
 
   for (let attempt = 1; attempt <= MAX_PART_RETRIES; attempt += 1) {
     if (signal?.aborted) {
       throw new UploadCancelledError();
     }
+
+    let partPresign: MultipartPresignPartResponse;
     try {
-      const { data: partPresign } = await apiClient.post<MultipartPresignPartResponse>(
+      const { data } = await apiClient.post<MultipartPresignPartResponse>(
         "/api/uploads/multipart/presign-part",
         {
           object_key: initData.object_key,
@@ -150,7 +292,24 @@ async function uploadPartWithRetry(
         },
         { signal }
       );
+      partPresign = data;
+    } catch (err) {
+      if (isCanceledError(err, signal)) {
+        throw new UploadCancelledError();
+      }
+      lastErrorMessage = extractApiErrorMessage(
+        err,
+        `Failed to obtain presigned URL for part ${partNumber}.`
+      );
+      if (attempt < MAX_PART_RETRIES) {
+        onRetrying(partNumber, attempt + 1);
+        await sleepWithAbort(400 * attempt, signal);
+        continue;
+      }
+      throw new Error(lastErrorMessage);
+    }
 
+    try {
       const response = await axios.put(partPresign.upload_url, chunk, {
         signal,
         headers: {
@@ -167,9 +326,8 @@ async function uploadPartWithRetry(
       const rawEtag = headers.etag || headers.ETag || "";
       const etag = String(rawEtag).trim();
       if (!etag) {
-        throw new Error(
-          `Missing ETag header for uploaded part ${partNumber}. Ensure Backblaze B2 bucket CORS exposes 'ETag' in exposeHeaders.`
-        );
+        // Missing ETag is a deterministic B2 bucket CORS ExposeHeaders configuration issue
+        throw new MissingEtagCorsError(partNumber);
       }
 
       return { part_number: partNumber, etag };
@@ -177,17 +335,20 @@ async function uploadPartWithRetry(
       if (isCanceledError(err, signal)) {
         throw new UploadCancelledError();
       }
-      lastError = err;
+      if (err instanceof MissingEtagCorsError) {
+        throw err;
+      }
+      lastErrorMessage = extractStorageUploadErrorMessage(err, partNumber);
       onPartProgress(partNumber, 0);
       if (attempt < MAX_PART_RETRIES) {
+        onRetrying(partNumber, attempt + 1);
         await sleepWithAbort(400 * attempt, signal);
+        continue;
       }
     }
   }
 
-  throw lastError instanceof Error
-    ? lastError
-    : new Error(extractApiErrorMessage(lastError, `Part ${partNumber} upload failed.`));
+  throw new Error(lastErrorMessage);
 }
 
 async function uploadMultipart(
@@ -196,7 +357,15 @@ async function uploadMultipart(
   contentType: string,
   options: UploadOptions
 ): Promise<CompleteUploadResponse> {
-  const { onProgress, signal } = options;
+  const { onProgress, onStateChange, signal } = options;
+
+  onStateChange?.({
+    phase: "initializing",
+    progress: 0,
+    completedParts: 0,
+    totalParts: 1,
+    message: "Initializing Backblaze B2 multipart upload...",
+  });
 
   let initData: MultipartInitResponse;
   try {
@@ -214,26 +383,53 @@ async function uploadMultipart(
     initData = data;
   } catch (err) {
     if (isCanceledError(err, signal)) {
+      onStateChange?.({
+        phase: "cancelled",
+        progress: 0,
+        completedParts: 0,
+        totalParts: 1,
+        message: "Upload cancelled.",
+      });
       throw new UploadCancelledError();
     }
-    throw new Error(extractApiErrorMessage(err, "Failed to initialize multipart upload."));
+    const msg = extractApiErrorMessage(err, "Failed to initialize multipart upload.");
+    onStateChange?.({
+      phase: "failed",
+      progress: 0,
+      completedParts: 0,
+      totalParts: 1,
+      message: msg,
+    });
+    throw new Error(msg);
   }
 
   const totalParts = initData.total_parts;
   const partSize = initData.part_size_bytes;
   const loadedByPart = new Map<number, number>();
-  const uploadedParts: MultipartPartInput[] = [];
+  const uploadedPartsMap = new Map<number, string>();
+  let currentPercent = 0;
 
-  const updateAggregateProgress = (partNumber: number, loadedBytes: number) => {
-    loadedByPart.set(partNumber, loadedBytes);
-    if (!onProgress) return;
+  const emitUploadingState = (activePart?: number, retryingAttempt?: number) => {
     let sum = 0;
     loadedByPart.forEach((v) => {
       sum += v;
     });
-    const pct = Math.min(99, Math.round((sum / Math.max(1, file.size)) * 100));
-    onProgress(pct);
+    currentPercent = Math.min(99, Math.round((sum / Math.max(1, file.size)) * 100));
+    onProgress?.(currentPercent);
+    onStateChange?.({
+      phase: retryingAttempt ? "retrying" : "uploading",
+      progress: currentPercent,
+      completedParts: uploadedPartsMap.size,
+      totalParts,
+      activePart,
+      attempt: retryingAttempt,
+      message: retryingAttempt
+        ? `Retrying part ${activePart} of ${totalParts} (attempt ${retryingAttempt}/${MAX_PART_RETRIES})...`
+        : `Uploading directly to Backblaze B2 (${uploadedPartsMap.size}/${totalParts} parts)...`,
+    });
   };
+
+  emitUploadingState(1);
 
   let nextPartNumber = 1;
   let failure: unknown = null;
@@ -254,10 +450,17 @@ async function uploadMultipart(
           chunk,
           partNumber,
           initData,
-          updateAggregateProgress,
+          (pNum, loaded) => {
+            loadedByPart.set(pNum, loaded);
+            emitUploadingState(pNum);
+          },
+          (pNum, attemptNum) => {
+            emitUploadingState(pNum, attemptNum);
+          },
           signal
         );
-        uploadedParts.push(result);
+        uploadedPartsMap.set(result.part_number, result.etag);
+        emitUploadingState(partNumber);
       } catch (err) {
         if (!failure) {
           failure = err;
@@ -278,41 +481,77 @@ async function uploadMultipart(
       throw new UploadCancelledError();
     }
 
-    uploadedParts.sort((a, b) => a.part_number - b.part_number);
+    const sortedParts: MultipartPartInput[] = Array.from(uploadedPartsMap.entries())
+      .map(([part_number, etag]) => ({ part_number, etag }))
+      .sort((a, b) => a.part_number - b.part_number);
 
-    const { data: completed } = await apiClient.post<CompleteUploadResponse>(
-      "/api/uploads/multipart/complete",
-      {
-        upload_id: initData.upload_id,
-        video_id: initData.video_id,
-        object_key: initData.object_key,
-        b2_upload_id: initData.b2_upload_id,
-        filename: file.name,
-        content_type: contentType,
-        size_bytes: file.size,
-        asset_kind: assetKind,
-        parts: uploadedParts,
-      },
-      { signal }
-    );
+    onStateChange?.({
+      phase: "completing",
+      progress: 99,
+      completedParts: sortedParts.length,
+      totalParts,
+      message: `Completing multipart upload (${sortedParts.length}/${totalParts} parts)...`,
+    });
 
-    onProgress?.(100);
-    return completed;
+    try {
+      const { data: completed } = await apiClient.post<CompleteUploadResponse>(
+        "/api/uploads/multipart/complete",
+        {
+          upload_id: initData.upload_id,
+          video_id: initData.video_id,
+          object_key: initData.object_key,
+          b2_upload_id: initData.b2_upload_id,
+          filename: file.name,
+          content_type: contentType,
+          size_bytes: file.size,
+          asset_kind: assetKind,
+          parts: sortedParts,
+        },
+        { signal }
+      );
+
+      onProgress?.(100);
+      onStateChange?.({
+        phase: "completed",
+        progress: 100,
+        completedParts: totalParts,
+        totalParts,
+        message: "Upload complete.",
+      });
+      return completed;
+    } catch (err) {
+      if (isCanceledError(err, signal)) {
+        throw new UploadCancelledError();
+      }
+      throw new Error(extractApiErrorMessage(err, "Failed to finalize multipart upload."));
+    }
   } catch (err) {
-    // Best-effort abort so abandoned parts do not remain in Backblaze B2
+    // Capture the original failure before cleaning up via multipart abort
+    const isCancel = isCanceledError(err, signal);
+    const preservedError = isCancel
+      ? new UploadCancelledError()
+      : err instanceof Error
+        ? err
+        : new Error("Multipart upload to Backblaze B2 failed.");
+
     try {
       await apiClient.post("/api/uploads/multipart/abort", {
         object_key: initData.object_key,
         b2_upload_id: initData.b2_upload_id,
       });
     } catch {
-      // Ignore abort cleanup error and surface original reason
+      // Never overwrite preservedError with abort cleanup failures
     }
 
-    if (isCanceledError(err, signal)) {
-      throw new UploadCancelledError();
-    }
-    throw new Error(extractApiErrorMessage(err, "Multipart upload to Backblaze B2 failed."));
+    onStateChange?.({
+      phase: isCancel ? "cancelled" : "failed",
+      progress: currentPercent,
+      completedParts: uploadedPartsMap.size,
+      totalParts,
+      message: preservedError.message,
+    });
+
+    throw preservedError;
   }
 }
 

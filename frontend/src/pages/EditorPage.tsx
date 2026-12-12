@@ -43,6 +43,7 @@ export function EditorPage({ handlers }: { handlers?: EditorActionHandlers }) {
     blurLevel,
     previewMode,
     uploadProgress,
+    uploadStatusMessage,
     processingStatus,
     processingProgress,
     processingMessage,
@@ -162,6 +163,7 @@ export function EditorPage({ handlers }: { handlers?: EditorActionHandlers }) {
                 buttonLabel="Browse Files"
                 disabled={isBusy}
                 uploadProgress={uploadProgress}
+                uploadStatusText={uploadStatusMessage}
                 onCancelUpload={handlers?.onCancelVideoUpload}
                 selectedFile={
                   sourceVideo

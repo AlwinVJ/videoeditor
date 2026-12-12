@@ -53,6 +53,7 @@ interface AppStoreState {
   blurLevel: BlurLevel;
   previewMode: "comparison" | "processed_only";
   uploadProgress: number | null;
+  uploadStatusMessage: string | null;
   processingJobId: string | null;
   processingStatus: JobStatus | "idle";
   processingProgress: number;
@@ -90,7 +91,7 @@ interface AppStoreState {
   setEffect: (effect: EffectType) => void;
   setBlurLevel: (level: BlurLevel) => void;
   setPreviewMode: (mode: "comparison" | "processed_only") => void;
-  setUploadProgress: (pct: number | null) => void;
+  setUploadProgress: (pct: number | null, statusMessage?: string | null) => void;
   setProcessingState: (patch: Partial<{
     processingJobId: string | null;
     processingStatus: JobStatus | "idle";
@@ -170,6 +171,7 @@ export const useAppStore = create<AppStoreState>((set, get) => ({
   blurLevel: "medium",
   previewMode: "comparison",
   uploadProgress: null,
+  uploadStatusMessage: null,
   processingJobId: null,
   processingStatus: "idle",
   processingProgress: 0,
@@ -202,7 +204,11 @@ export const useAppStore = create<AppStoreState>((set, get) => ({
   setEffect: (effect) => set({ effect }),
   setBlurLevel: (blurLevel) => set({ blurLevel }),
   setPreviewMode: (previewMode) => set({ previewMode }),
-  setUploadProgress: (uploadProgress) => set({ uploadProgress }),
+  setUploadProgress: (uploadProgress, statusMessage = null) =>
+    set({
+      uploadProgress,
+      uploadStatusMessage: uploadProgress === null ? null : statusMessage,
+    }),
   setProcessingState: (patch) => set(patch),
 
   transferProcessedToBroll: () => {
