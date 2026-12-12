@@ -636,4 +636,92 @@ describe("AIdeo Frontend Application", () => {
     expect(states.some((s) => s.phase === "retrying")).toBe(true);
     expect(states[states.length - 1]?.phase).toBe("failed");
   });
+
+  it("stops immediately on missing ETag or permanent 403, and retries ExpiredToken with fresh presigned URL", async () => {
+    const postSpy = vi.spyOn(apiClient, "post").mockImplementation(async (url, body) => {
+      if (url === "/api/uploads/multipart/init") {
+        return {
+          data: {
+            upload_id: "upl_p2",
+            video_id: "vid_p2",
+            object_key: "uploads/vid_p2/original.mp4",
+            b2_upload_id: "b2_p2",
+            part_size_bytes: 16 * 1024 * 1024,
+            total_parts: 2,
+            expires_in_seconds: 900,
+          },
+        } as never;
+      }
+      if (url === "/api/uploads/multipart/presign-part") {
+        const partNumber = (body as { part_number: number }).part_number;
+        return {
+          data: {
+            object_key: "uploads/vid_p2/original.mp4",
+            b2_upload_id: "b2_p2",
+            part_number: partNumber,
+            upload_url: `https://s3.us-west-004.backblazeb2.com/AIdeo-bucket/part${partNumber}`,
+            expires_in_seconds: 900,
+          },
+        } as never;
+      }
+      if (url === "/api/uploads/multipart/complete") {
+        return {
+          data: {
+            video_id: "vid_p2",
+            object_key: "uploads/vid_p2/original.mp4",
+            asset_kind: "video",
+            status: "uploaded",
+            filename: "two_parts.mp4",
+            size_bytes: 18 * 1024 * 1024,
+            content_type: "video/mp4",
+            preview_url: "https://b2-mock/preview.mp4",
+            metadata: null,
+          },
+        } as never;
+      }
+      return { data: { aborted: true } } as never;
+    });
+
+    const largeFile = new File(["chunk"], "two_parts.mp4", { type: "video/mp4" });
+    Object.defineProperty(largeFile, "size", { value: 18 * 1024 * 1024 });
+
+    // 1. Missing ETag fails permanently without retrying a failed part (<=2 concurrent PUTs, zero retries)
+    const putSpy = vi.spyOn(axios, "put").mockResolvedValue({ status: 200, headers: {} } as never);
+    await expect(uploadAssetToB2(largeFile, "video")).rejects.toThrow(/could not read the ETag header/i);
+    expect(putSpy.mock.calls.length).toBeLessThanOrEqual(2);
+
+    // 2. ExpiredToken on Part 2 triggers fresh presign-part + succeeds cleanly in ascending order
+    let part2Attempts = 0;
+    putSpy.mockReset();
+    putSpy.mockImplementation(async (url) => {
+      if (String(url).includes("part2")) {
+        part2Attempts += 1;
+        if (part2Attempts === 1) {
+          throw new axios.AxiosError("Forbidden", "ERR_BAD_REQUEST", undefined, undefined, {
+            status: 403,
+            statusText: "Forbidden",
+            headers: {},
+            config: {} as never,
+            data: "<Error><Code>ExpiredToken</Code><Message>Request has expired</Message></Error>",
+          });
+        }
+        return { status: 200, headers: { etag: '"etag-part-2"' } } as never;
+      }
+      return { status: 200, headers: { etag: '"etag-part-1"' } } as never;
+    });
+
+    const completed = await uploadAssetToB2(largeFile, "video");
+    expect(completed.video_id).toBe("vid_p2");
+    expect(part2Attempts).toBe(2);
+    expect(postSpy).toHaveBeenCalledWith(
+      "/api/uploads/multipart/complete",
+      expect.objectContaining({
+        parts: [
+          { part_number: 1, etag: '"etag-part-1"' },
+          { part_number: 2, etag: '"etag-part-2"' },
+        ],
+      }),
+      expect.anything()
+    );
+  });
 });

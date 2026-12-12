@@ -395,3 +395,21 @@ def test_multipart_validation_rejects_invalid_part_number_missing_etag_and_size_
     )
     assert mismatch_resp.status_code == 400
     assert "does not match" in mismatch_resp.json()["detail"].lower()
+
+    # Non-contiguous part numbers (missing Part 1 when Part 2 supplied) rejected cleanly
+    gap_resp = client.post(
+        "/api/uploads/multipart/complete",
+        json={
+            "upload_id": init_data["upload_id"],
+            "video_id": init_data["video_id"],
+            "object_key": init_data["object_key"],
+            "b2_upload_id": init_data["b2_upload_id"],
+            "filename": "clip.mp4",
+            "content_type": "video/mp4",
+            "size_bytes": 20 * 1024 * 1024,
+            "asset_kind": "video",
+            "parts": [{"part_number": 2, "etag": '"e2"'}],
+        },
+    )
+    assert gap_resp.status_code == 400
+    assert "contiguous" in gap_resp.json()["detail"].lower()
