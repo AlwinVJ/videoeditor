@@ -149,6 +149,7 @@ class B2StorageService:
             err_info = exc.response.get("Error", {}) if isinstance(exc.response, dict) else {}
             code = str(err_info.get("Code", "ClientError"))
             msg_lower = str(err_info.get("Message", "")).lower()
+            failed_op = "HeadBucket"
 
             # S3 HeadBucket omits descriptive XML error codes on 403/404; probe list_objects_v2(MaxKeys=1)
             if code in {"403", "404", "Forbidden", "AccessDenied"} and hasattr(self.client, "list_objects_v2"):
@@ -164,12 +165,19 @@ class B2StorageService:
                     if probe_code:
                         code = probe_code
                         msg_lower = str(p_info.get("Message", "")).lower()
+                        failed_op = "ListObjectsV2"
                 except Exception:
                     pass
 
             if code in {"InvalidAccessKeyId", "SignatureDoesNotMatch", "ExpiredToken", "AuthFailure"} or (
                 "malformed access key" in msg_lower or "signature" in msg_lower
             ):
+                key_len = len(cfg.B2_ACCESS_KEY_ID or "")
+                hint = (
+                    " Note: B2_ACCESS_KEY_ID is 24 characters (the length of a B2 Bucket ID); Backblaze Application Key 'keyID' values are 12 characters (Master) or 25 characters starting with '004'/'005' (Scoped)."
+                    if code == "InvalidAccessKeyId" and key_len == 24
+                    else ""
+                )
                 return {
                     "service": "backblaze_b2",
                     "status": "authentication_failed",
@@ -178,9 +186,14 @@ class B2StorageService:
                     "available": False,
                     "message": (
                         "Backblaze B2 credentials were detected, but authentication failed "
-                        f"({code}). Verify B2_ACCESS_KEY_ID and B2_SECRET_ACCESS_KEY."
+                        f"on {failed_op} ({code}). Verify B2_ACCESS_KEY_ID and B2_SECRET_ACCESS_KEY.{hint}"
                     ),
-                    "details": {"error_code": code, "bucket": cfg.B2_BUCKET_NAME, "region": cfg.B2_REGION},
+                    "details": {
+                        "error_code": code,
+                        "operation": failed_op,
+                        "bucket": cfg.B2_BUCKET_NAME,
+                        "region": cfg.B2_REGION,
+                    },
                 }
 
             if code in {"NoSuchBucket", "404", "NotFound", "AccessDenied", "403", "Forbidden"}:
@@ -191,10 +204,15 @@ class B2StorageService:
                     "connected": False,
                     "available": False,
                     "message": (
-                        f"Backblaze B2 credentials were accepted or bucket access was denied ({code}). "
+                        f"Backblaze B2 bucket check failed on {failed_op} ({code}). "
                         "Verify B2_BUCKET_NAME, endpoint region, and application key bucket permissions."
                     ),
-                    "details": {"error_code": code, "bucket": cfg.B2_BUCKET_NAME, "region": cfg.B2_REGION},
+                    "details": {
+                        "error_code": code,
+                        "operation": failed_op,
+                        "bucket": cfg.B2_BUCKET_NAME,
+                        "region": cfg.B2_REGION,
+                    },
                 }
 
             return {

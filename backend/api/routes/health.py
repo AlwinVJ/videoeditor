@@ -161,11 +161,18 @@ def _check_groq(settings: Settings, probe: bool = False) -> ServiceDiagnostic:
             message="GROQ_API_KEY configured and Groq client initialized.",
         )
     except Exception as exc:
+        err_name = type(exc).__name__
+        is_auth = err_name == "AuthenticationError" or "invalid api key" in str(exc).lower()
         return ServiceDiagnostic(
-            status="unavailable",
+            status="authentication_failed" if is_auth else "unavailable",
             configured=True,
+            connected=False,
             available=False,
-            message=f"Groq client/connectivity check failed ({type(exc).__name__}).",
+            message=(
+                "GROQ_API_KEY was detected, but Groq authentication failed (401 Invalid API Key)."
+                if is_auth
+                else f"Groq client/connectivity check failed ({err_name})."
+            ),
         )
 
 
