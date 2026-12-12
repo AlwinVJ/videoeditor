@@ -37,12 +37,14 @@ def start_transcription(
             job_id=job.job_id,
             job_type=job.job_type,
             status=job.status,
+            stage=job.stage,
             progress=job.progress,
             message=job.message,
             video_id=job.video_id,
             segments=None,
             output_video_id=job.output_video_id,
             error=job.error,
+            upload_retryable=job.upload_retryable,
             created_at=job.created_at,
             updated_at=job.updated_at,
         )
@@ -173,12 +175,14 @@ def start_broll_compose(
             job_id=job.job_id,
             job_type=job.job_type,
             status=job.status,
+            stage=job.stage,
             progress=job.progress,
             message=job.message,
             video_id=job.video_id,
             segments=None,
             output_video_id=job.output_video_id,
             error=job.error,
+            upload_retryable=job.upload_retryable,
             created_at=job.created_at,
             updated_at=job.updated_at,
         )
@@ -210,14 +214,56 @@ def get_broll_job_status(
             job_id=job.job_id,
             job_type=job.job_type,
             status=job.status,
+            stage=job.stage,
             progress=job.progress,
             message=job.message,
             video_id=job.video_id,
             segments=segments,
             output_video_id=job.output_video_id,
             error=job.error,
+            upload_retryable=job.upload_retryable,
             created_at=job.created_at,
             updated_at=job.updated_at,
         )
     except KeyError as exc:
         raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail=str(exc)) from exc
+
+
+@router.post(
+    "/{job_id}/retry-upload",
+    response_model=BrollJobStatusResponse,
+    status_code=status.HTTP_202_ACCEPTED,
+    summary="Retry uploading a retained B-roll output video to Backblaze B2",
+)
+def retry_broll_upload(
+    job_id: str,
+    processing_service: ProcessingService = Depends(get_processing_service),
+) -> BrollJobStatusResponse:
+    try:
+        job = processing_service.retry_upload_job(job_id)
+        segments = (
+            [TranscriptSegment(**s) for s in job.segments]
+            if job.segments is not None
+            else None
+        )
+        return BrollJobStatusResponse(
+            job_id=job.job_id,
+            job_type=job.job_type,
+            status=job.status,
+            stage=job.stage,
+            progress=job.progress,
+            message=job.message,
+            video_id=job.video_id,
+            segments=segments,
+            output_video_id=job.output_video_id,
+            error=job.error,
+            upload_retryable=job.upload_retryable,
+            created_at=job.created_at,
+            updated_at=job.updated_at,
+        )
+    except KeyError as exc:
+        raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail=str(exc)) from exc
+    except FileNotFoundError as exc:
+        raise HTTPException(status_code=status.HTTP_409_CONFLICT, detail=str(exc)) from exc
+    except ValueError as exc:
+        raise HTTPException(status_code=status.HTTP_400_BAD_REQUEST, detail=str(exc)) from exc

@@ -11,11 +11,11 @@ import uuid
 import cv2
 
 from config.settings import Settings, get_settings
-from core.utils import get_job_dir
+from core.utils import get_job_dir, safe_unlink
 from core.video_io import get_video_metadata, process_video
 from schemas.processing import BLUR_STRENGTH_MAP, BlurLevel, EffectType, JobStatus
 from services.storage_service import B2StorageService, StorageValidationError
-from services.video_service import VideoService
+from services.video_service import VideoRecord, VideoService
 
 logger = logging.getLogger("aideo.processing")
 
@@ -25,12 +25,22 @@ class JobRecord:
     job_id: str
     job_type: str  # "video_effect" | "transcription" | "broll_compose"
     status: JobStatus = JobStatus.QUEUED
+    stage: str = "queued"
     progress: int = 0
     message: str = "Job queued"
     video_id: Optional[str] = None
     output_video_id: Optional[str] = None
     segments: Optional[List[Dict[str, Any]]] = None
     error: Optional[str] = None
+    upload_retryable: bool = False
+    # Internal server-only fields for safe upload retries (never returned in API responses)
+    local_output_path: Optional[str] = None
+    output_object_key: Optional[str] = None
+    output_size_bytes: Optional[int] = None
+    output_metadata: Optional[Dict[str, Any]] = None
+    effect_applied: Optional[str] = None
+    output_prefix_type: str = "processed"
+    job_dir_path: Optional[str] = None
     created_at: str = field(default_factory=lambda: datetime.now(timezone.utc).isoformat())
     updated_at: str = field(default_factory=lambda: datetime.now(timezone.utc).isoformat())
 
@@ -86,11 +96,22 @@ class ProcessingService:
         job_id: str,
         *,
         status: Optional[JobStatus] = None,
+        stage: Optional[str] = None,
         progress: Optional[int] = None,
         message: Optional[str] = None,
         output_video_id: Optional[str] = None,
         segments: Optional[List[Dict[str, Any]]] = None,
         error: Optional[str] = None,
+        clear_error: bool = False,
+        upload_retryable: Optional[bool] = None,
+        local_output_path: Optional[str] = None,
+        clear_local_output: bool = False,
+        output_object_key: Optional[str] = None,
+        output_size_bytes: Optional[int] = None,
+        output_metadata: Optional[Dict[str, Any]] = None,
+        effect_applied: Optional[str] = None,
+        output_prefix_type: Optional[str] = None,
+        job_dir_path: Optional[str] = None,
     ) -> None:
         with self._lock:
             rec = self._jobs.get(job_id)
@@ -98,6 +119,8 @@ class ProcessingService:
                 return
             if status is not None:
                 rec.status = status
+            if stage is not None:
+                rec.stage = stage
             if progress is not None:
                 rec.progress = max(0, min(100, int(progress)))
             if message is not None:
@@ -106,8 +129,28 @@ class ProcessingService:
                 rec.output_video_id = output_video_id
             if segments is not None:
                 rec.segments = segments
-            if error is not None:
+            if clear_error:
+                rec.error = None
+            elif error is not None:
                 rec.error = error
+            if upload_retryable is not None:
+                rec.upload_retryable = upload_retryable
+            if clear_local_output:
+                rec.local_output_path = None
+            elif local_output_path is not None:
+                rec.local_output_path = local_output_path
+            if output_object_key is not None:
+                rec.output_object_key = output_object_key
+            if output_size_bytes is not None:
+                rec.output_size_bytes = output_size_bytes
+            if output_metadata is not None:
+                rec.output_metadata = output_metadata
+            if effect_applied is not None:
+                rec.effect_applied = effect_applied
+            if output_prefix_type is not None:
+                rec.output_prefix_type = output_prefix_type
+            if job_dir_path is not None:
+                rec.job_dir_path = job_dir_path
             rec.updated_at = datetime.now(timezone.utc).isoformat()
 
     def get_job(self, job_id: str) -> JobRecord:
@@ -127,6 +170,220 @@ class ProcessingService:
                 shutil.rmtree(job_dir, ignore_errors=True)
         except Exception as exc:
             logger.warning("Failed to clean up temporary job dir %s: %s", job_dir, exc)
+
+    @staticmethod
+    def _cleanup_intermediate_paths(paths: Optional[List[Path]]) -> None:
+        for item in paths or []:
+            try:
+                p = Path(item)
+                if p.is_dir():
+                    shutil.rmtree(p, ignore_errors=True)
+                else:
+                    safe_unlink(p)
+            except Exception as exc:
+                logger.warning("Failed to remove intermediate temp path %s: %s", item, exc)
+
+    def upload_and_finalize_output(
+        self,
+        *,
+        job_id: str,
+        job_dir: Path,
+        source_record: VideoRecord,
+        local_output: Path,
+        output_key: str,
+        effect_applied: str,
+        prefix_type: str,
+        upload_message: str,
+        completed_message: str,
+        cleanup_intermediates: Optional[List[Path]] = None,
+        out_meta: Optional[Dict[str, Any]] = None,
+    ) -> str:
+        """
+        Validate a generated output file, remove input/intermediate scratch files,
+        upload and verify the output in Backblaze B2, register VideoRecord, and clean up.
+        Retains local_output via JobRecord metadata if B2 upload fails so it can be retried.
+        """
+        out_size = self.storage.validate_local_file_for_upload(local_output)
+        resolved_meta = out_meta if out_meta is not None else get_video_metadata(local_output)
+
+        # Free intermediate inputs now that the encoded output is validated on disk
+        self._cleanup_intermediate_paths(cleanup_intermediates)
+
+        self.update_job(
+            job_id,
+            stage="uploading",
+            progress=92,
+            message=upload_message,
+            upload_retryable=False,
+            local_output_path=str(local_output),
+            output_object_key=output_key,
+            output_size_bytes=out_size,
+            output_metadata=resolved_meta,
+            effect_applied=effect_applied,
+            output_prefix_type=prefix_type,
+            job_dir_path=str(job_dir),
+        )
+
+        upload_result = self.storage.upload_file_verified(
+            local_output,
+            output_key,
+            content_type="video/mp4",
+            job_id=job_id,
+            input_key=source_record.object_key,
+        )
+
+        self.update_job(
+            job_id,
+            stage="verifying",
+            progress=98,
+            message="Verifying uploaded video in cloud storage...",
+        )
+
+        output_video_id = self.storage.new_identifier("vid")
+        self.video_service.register_processed_video(
+            video_id=output_video_id,
+            object_key=output_key,
+            source_record=source_record,
+            size_bytes=int(upload_result["size_bytes"]),
+            metadata=resolved_meta,
+            effect_applied=effect_applied,
+            prefix_type=prefix_type,
+        )
+
+        self.update_job(
+            job_id,
+            status=JobStatus.COMPLETED,
+            stage="completed",
+            progress=100,
+            message=completed_message,
+            output_video_id=output_video_id,
+            clear_error=True,
+            upload_retryable=False,
+            clear_local_output=True,
+        )
+        self.cleanup_job_dir(job_dir)
+        return output_video_id
+
+    def handle_job_failure(
+        self,
+        job_id: str,
+        job_dir: Path,
+        exc: Exception,
+        *,
+        default_message: str,
+    ) -> None:
+        """
+        Record job failure details. If a valid processed output file already exists on disk,
+        retain it for safe upload retry; otherwise clean up the entire job directory.
+        """
+        rec = self._jobs.get(job_id)
+        retained_output = False
+        if rec and rec.local_output_path:
+            out_path = Path(rec.local_output_path)
+            if out_path.exists() and out_path.is_file() and out_path.stat().st_size > 0:
+                retained_output = True
+
+        if retained_output:
+            self.update_job(
+                job_id,
+                status=JobStatus.FAILED,
+                stage="failed",
+                message="Processed video is ready, but cloud storage upload failed.",
+                error=str(exc),
+                upload_retryable=True,
+            )
+        else:
+            self.update_job(
+                job_id,
+                status=JobStatus.FAILED,
+                stage="failed",
+                message=default_message,
+                error=str(exc),
+                upload_retryable=False,
+                clear_local_output=True,
+            )
+            self.cleanup_job_dir(job_dir)
+
+    def retry_upload_job(self, job_id: str) -> JobRecord:
+        rec = self.get_job(job_id)
+        if rec.status in {JobStatus.QUEUED, JobStatus.PROCESSING}:
+            raise ValueError("Processing or upload is already in progress for this job.")
+        if not rec.upload_retryable or not rec.local_output_path:
+            raise FileNotFoundError(
+                "No retained processed output file is available to retry. Please reprocess the video."
+            )
+        out_path = Path(rec.local_output_path)
+        if not out_path.exists() or not out_path.is_file() or out_path.stat().st_size <= 0:
+            self.update_job(job_id, upload_retryable=False, clear_local_output=True)
+            raise FileNotFoundError(
+                "Retained processed output file is missing or expired. Please reprocess the video."
+            )
+
+        self.update_job(
+            job_id,
+            status=JobStatus.QUEUED,
+            stage="uploading",
+            progress=92,
+            message="Queued to retry cloud storage upload...",
+            clear_error=True,
+            upload_retryable=False,
+        )
+        self.submit_background_task(self._run_retry_upload_worker, job_id)
+        return self.get_job(job_id)
+
+    def _run_retry_upload_worker(self, job_id: str) -> None:
+        rec = self.get_job(job_id)
+        job_dir = Path(rec.job_dir_path) if rec.job_dir_path else get_job_dir(self.settings.TEMP_DIR, job_id)
+        acquired = False
+        try:
+            self._concurrency_semaphore.acquire()
+            acquired = True
+
+            rec = self.get_job(job_id)
+            if not rec.video_id or not rec.local_output_path:
+                raise FileNotFoundError("Missing job metadata for upload retry.")
+            source_record = self.video_service.get_record(rec.video_id)
+            local_output = Path(rec.local_output_path)
+            output_key = rec.output_object_key or self.storage.build_processed_key(job_id, extension=".mp4")
+            effect_applied = rec.effect_applied or ("broll" if rec.job_type == "broll_compose" else "blur")
+            prefix_type = rec.output_prefix_type or ("broll" if rec.job_type == "broll_compose" else "processed")
+
+            self.update_job(
+                job_id,
+                status=JobStatus.PROCESSING,
+                stage="uploading",
+                progress=92,
+                message="Retrying cloud storage upload...",
+            )
+
+            output_video_id = self.upload_and_finalize_output(
+                job_id=job_id,
+                job_dir=job_dir,
+                source_record=source_record,
+                local_output=local_output,
+                output_key=output_key,
+                effect_applied=effect_applied,
+                prefix_type=prefix_type,
+                upload_message="Retrying cloud storage upload...",
+                completed_message=(
+                    "B-roll video generation complete!"
+                    if rec.job_type == "broll_compose"
+                    else "Video processing completed successfully."
+                ),
+                out_meta=rec.output_metadata,
+            )
+            logger.info("Completed retry upload job=%s output_video_id=%s", job_id, output_video_id)
+        except Exception as exc:
+            logger.exception("Retry cloud upload failed for job=%s: %s", job_id, exc)
+            self.handle_job_failure(
+                job_id,
+                job_dir,
+                exc,
+                default_message="Failed to retry cloud storage upload.",
+            )
+        finally:
+            if acquired:
+                self._concurrency_semaphore.release()
 
     def start_video_effect_job(
         self,
@@ -192,6 +449,7 @@ class ProcessingService:
             self.update_job(
                 job_id,
                 status=JobStatus.PROCESSING,
+                stage="downloading",
                 progress=3,
                 message="Retrieving source video from cloud storage...",
             )
@@ -201,15 +459,18 @@ class ProcessingService:
             local_output = job_dir / f"processed_{Path(source_record.filename).stem}.mp4"
             self.storage.download_file(source_record.object_key, local_input)
 
+            cleanup_intermediates: List[Path] = [local_input]
             bg_image_cv = None
             if effect_code == "replace" and bg_image_key:
                 self.update_job(
                     job_id,
+                    stage="downloading",
                     progress=8,
                     message="Retrieving custom background image...",
                 )
                 bg_ext = Path(bg_image_key).suffix or ".png"
                 local_bg = job_dir / f"background{bg_ext}"
+                cleanup_intermediates.append(local_bg)
                 self.storage.download_file(bg_image_key, local_bg)
                 bg_image_cv = cv2.imread(str(local_bg), cv2.IMREAD_COLOR)
                 if bg_image_cv is None:
@@ -217,6 +478,7 @@ class ProcessingService:
 
             self.update_job(
                 job_id,
+                stage="processing",
                 progress=10,
                 message="Applying AI person segmentation and background effects...",
             )
@@ -230,6 +492,7 @@ class ProcessingService:
                     last_reported = pct
                     self.update_job(
                         job_id,
+                        stage="processing",
                         progress=pct,
                         message=f"Processing video frames ({int(ratio * 100)}%)...",
                     )
@@ -247,46 +510,29 @@ class ProcessingService:
             if not local_output.exists() or local_output.stat().st_size == 0:
                 raise RuntimeError("Processed output video file was not generated.")
 
-            self.update_job(
-                job_id,
-                progress=92,
-                message="Uploading processed video to cloud storage...",
-            )
-
-            out_meta = get_video_metadata(local_output)
-            out_size = local_output.stat().st_size
             output_key = self.storage.build_processed_key(job_id, extension=".mp4")
-            self.storage.upload_file(local_output, output_key, content_type="video/mp4")
-
-            output_video_id = self.storage.new_identifier("vid")
-            self.video_service.register_processed_video(
-                video_id=output_video_id,
-                object_key=output_key,
+            output_video_id = self.upload_and_finalize_output(
+                job_id=job_id,
+                job_dir=job_dir,
                 source_record=source_record,
-                size_bytes=out_size,
-                metadata=out_meta,
+                local_output=local_output,
+                output_key=output_key,
                 effect_applied=effect_code,
                 prefix_type="processed",
-            )
-
-            self.update_job(
-                job_id,
-                status=JobStatus.COMPLETED,
-                progress=100,
-                message="Video processing completed successfully.",
-                output_video_id=output_video_id,
+                upload_message="Uploading processed video to cloud storage...",
+                completed_message="Video processing completed successfully.",
+                cleanup_intermediates=cleanup_intermediates,
             )
             logger.info("Completed video_effect job=%s output_video_id=%s", job_id, output_video_id)
 
         except Exception as exc:
             logger.exception("Video processing failed for job=%s: %s", job_id, exc)
-            self.update_job(
+            self.handle_job_failure(
                 job_id,
-                status=JobStatus.FAILED,
-                message="Video processing failed.",
-                error=str(exc),
+                job_dir,
+                exc,
+                default_message="Video processing failed.",
             )
         finally:
             if acquired:
                 self._concurrency_semaphore.release()
-            self.cleanup_job_dir(job_dir)

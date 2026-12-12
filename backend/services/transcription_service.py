@@ -241,6 +241,7 @@ class TranscriptionAndBrollService:
             self.processing_service.update_job(
                 job_id,
                 status=JobStatus.PROCESSING,
+                stage="downloading",
                 progress=5,
                 message="Retrieving target video from cloud storage...",
             )
@@ -248,12 +249,14 @@ class TranscriptionAndBrollService:
             ext = Path(source_record.filename).suffix or ".mp4"
             local_input = job_dir / f"source{ext}"
             local_output = job_dir / f"broll_{Path(source_record.filename).stem}.mp4"
+            clips_dir = job_dir / "clips"
             self.storage.download_file(source_record.object_key, local_input)
 
             def on_compose_progress(ratio: float, status_msg: str) -> None:
                 pct = 10 + int(max(0.0, min(1.0, float(ratio))) * 80)
                 self.processing_service.update_job(
                     job_id,
+                    stage="processing",
                     progress=pct,
                     message=status_msg,
                 )
@@ -262,53 +265,36 @@ class TranscriptionAndBrollService:
                 original_video_path=local_input,
                 broll_placements=placements,
                 output_path=local_output,
-                temp_dir=job_dir / "clips",
+                temp_dir=clips_dir,
                 progress_callback=on_compose_progress,
             )
 
             if not local_output.exists() or local_output.stat().st_size == 0:
                 raise RuntimeError("B-roll rendered output video file was not generated.")
 
-            self.processing_service.update_job(
-                job_id,
-                progress=92,
-                message="Uploading final B-roll video to cloud storage...",
-            )
-
-            out_meta = get_video_metadata(local_output)
-            out_size = local_output.stat().st_size
             output_key = self.storage.build_processed_key(job_id, extension=".mp4")
-            self.storage.upload_file(local_output, output_key, content_type="video/mp4")
-
-            output_video_id = self.storage.new_identifier("vid")
-            self.video_service.register_processed_video(
-                video_id=output_video_id,
-                object_key=output_key,
+            output_video_id = self.processing_service.upload_and_finalize_output(
+                job_id=job_id,
+                job_dir=job_dir,
                 source_record=source_record,
-                size_bytes=out_size,
-                metadata=out_meta,
+                local_output=local_output,
+                output_key=output_key,
                 effect_applied="broll",
                 prefix_type="broll",
-            )
-
-            self.processing_service.update_job(
-                job_id,
-                status=JobStatus.COMPLETED,
-                progress=100,
-                message="B-roll video generation complete!",
-                output_video_id=output_video_id,
+                upload_message="Uploading final B-roll video to cloud storage...",
+                completed_message="B-roll video generation complete!",
+                cleanup_intermediates=[local_input, clips_dir],
             )
             logger.info("Completed broll_compose job=%s output_video_id=%s", job_id, output_video_id)
 
         except Exception as exc:
             logger.exception("B-roll composition failed for job=%s: %s", job_id, exc)
-            self.processing_service.update_job(
+            self.processing_service.handle_job_failure(
                 job_id,
-                status=JobStatus.FAILED,
-                message="B-roll video generation failed.",
-                error=str(exc),
+                job_dir,
+                exc,
+                default_message="B-roll video generation failed.",
             )
         finally:
             if acquired:
                 self.processing_service._concurrency_semaphore.release()
-            self.processing_service.cleanup_job_dir(job_dir)

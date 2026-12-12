@@ -111,11 +111,13 @@ class BrollJobStatusResponse(BaseModel):
     job_id: str
     job_type: str
     status: JobStatus
+    stage: Optional[str] = None
     progress: int = Field(default=0, ge=0, le=100)
     message: str
     video_id: Optional[str] = None
     segments: Optional[List[TranscriptSegment]] = None
     output_video_id: Optional[str] = None
     error: Optional[str] = None
+    upload_retryable: bool = False
     created_at: str
     updated_at: str
