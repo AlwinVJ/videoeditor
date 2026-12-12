@@ -56,9 +56,11 @@ interface AppStoreState {
   uploadStatusMessage: string | null;
   processingJobId: string | null;
   processingStatus: JobStatus | "idle";
+  processingStage: string | null;
   processingProgress: number;
   processingMessage: string;
   processingError: string | null;
+  processingUploadRetryable: boolean;
 
   // B-roll state
   brollTargetVideo: VideoAsset | null;
@@ -80,9 +82,11 @@ interface AppStoreState {
   placements: CalculatedPlacement[];
   brollComposeJobId: string | null;
   brollComposeStatus: JobStatus | "idle";
+  brollComposeStage: string | null;
   brollComposeProgress: number;
   brollComposeMessage: string;
   brollComposeError: string | null;
+  brollComposeUploadRetryable: boolean;
 
   // Actions
   setSourceVideo: (video: VideoAsset | null) => void;
@@ -95,9 +99,11 @@ interface AppStoreState {
   setProcessingState: (patch: Partial<{
     processingJobId: string | null;
     processingStatus: JobStatus | "idle";
+    processingStage: string | null;
     processingProgress: number;
     processingMessage: string;
     processingError: string | null;
+    processingUploadRetryable: boolean;
   }>) => void;
 
   transferProcessedToBroll: () => void;
@@ -121,9 +127,11 @@ interface AppStoreState {
   setBrollComposeState: (patch: Partial<{
     brollComposeJobId: string | null;
     brollComposeStatus: JobStatus | "idle";
+    brollComposeStage: string | null;
     brollComposeProgress: number;
     brollComposeMessage: string;
     brollComposeError: string | null;
+    brollComposeUploadRetryable: boolean;
   }>) => void;
   resetAll: () => void;
 }
@@ -146,9 +154,11 @@ const initialBrollData = {
   placements: [],
   brollComposeJobId: null,
   brollComposeStatus: "idle" as const,
+  brollComposeStage: null as string | null,
   brollComposeProgress: 0,
   brollComposeMessage: "",
   brollComposeError: null,
+  brollComposeUploadRetryable: false,
 };
 
 export const useAppStore = create<AppStoreState>((set, get) => ({
@@ -174,9 +184,11 @@ export const useAppStore = create<AppStoreState>((set, get) => ({
   uploadStatusMessage: null,
   processingJobId: null,
   processingStatus: "idle",
+  processingStage: null,
   processingProgress: 0,
   processingMessage: "Ready",
   processingError: null,
+  processingUploadRetryable: false,
 
   brollTargetVideo: null,
   brollOutputVideo: null,
@@ -188,9 +200,11 @@ export const useAppStore = create<AppStoreState>((set, get) => ({
       processedVideo: null,
       processingJobId: null,
       processingStatus: "idle",
+      processingStage: null,
       processingProgress: 0,
       processingMessage: "Ready",
       processingError: null,
+      processingUploadRetryable: false,
     }),
 
   setProcessedVideo: (video) => set({ processedVideo: video }),
@@ -294,9 +308,11 @@ export const useAppStore = create<AppStoreState>((set, get) => ({
       uploadProgress: null,
       processingJobId: null,
       processingStatus: "idle",
+      processingStage: null,
       processingProgress: 0,
       processingMessage: "Ready",
       processingError: null,
+      processingUploadRetryable: false,
       brollTargetVideo: null,
       brollOutputVideo: null,
       ...initialBrollData,

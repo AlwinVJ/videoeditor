@@ -4,6 +4,7 @@ import { useAppStore } from "@/store/useAppStore";
 import { UploadCancelledError, uploadAssetToB2 } from "@/services/uploadService";
 import {
   getProcessingStatus,
+  retryProcessingUpload,
   startVideoProcessing,
 } from "@/services/processingService";
 import {
@@ -15,6 +16,7 @@ import {
   calculatePlacements,
   generateKeywords,
   getBrollJobStatus,
+  retryBrollUpload,
   searchManualStock,
   searchSuggestedStock,
   startBrollCompose,
@@ -104,6 +106,45 @@ export function useEditorWorkflow(): EditorActionHandlers {
     });
   }, []);
 
+  const pollProcessingJob = useCallback(async (jobId: string) => {
+    const setProcessing = useAppStore.getState().setProcessingState;
+    while (mountedRef.current) {
+      await sleep(1200);
+      if (!mountedRef.current || useAppStore.getState().processingJobId !== jobId) break;
+      const latest = await getProcessingStatus(jobId);
+      if (!mountedRef.current || useAppStore.getState().processingJobId !== jobId) break;
+
+      setProcessing({
+        processingStatus: latest.status,
+        processingStage: latest.stage ?? null,
+        processingProgress: latest.progress,
+        processingMessage: latest.message,
+        processingError: latest.error,
+        processingUploadRetryable: Boolean(latest.upload_retryable),
+      });
+
+      if (latest.status === "completed" && latest.output_video_id) {
+        const detail = await getVideoDetail(latest.output_video_id);
+        useAppStore.getState().setProcessedVideo({
+          videoId: detail.video_id,
+          objectKey: detail.filename,
+          filename: detail.filename,
+          downloadFilename: detail.download_filename,
+          sizeBytes: detail.size_bytes,
+          contentType: detail.content_type,
+          previewUrl: detail.preview_url,
+          metadata: detail.metadata,
+          isProcessed: true,
+          effectApplied: detail.effect_applied,
+        });
+        break;
+      }
+      if (latest.status === "failed") {
+        break;
+      }
+    }
+  }, []);
+
   const onProcessVideo = useCallback(async () => {
     const { sourceVideo, effect, blurLevel, backgroundImage, processingStatus } =
       useAppStore.getState();
@@ -115,9 +156,11 @@ export function useEditorWorkflow(): EditorActionHandlers {
     const setProcessing = useAppStore.getState().setProcessingState;
     setProcessing({
       processingStatus: "queued",
+      processingStage: "queued",
       processingProgress: 0,
       processingMessage: "Starting processing job...",
       processingError: null,
+      processingUploadRetryable: false,
     });
 
     try {
@@ -132,53 +175,70 @@ export function useEditorWorkflow(): EditorActionHandlers {
       setProcessing({
         processingJobId: job.job_id,
         processingStatus: job.status,
+        processingStage: job.stage ?? "queued",
         processingProgress: job.progress,
         processingMessage: job.message,
+        processingUploadRetryable: Boolean(job.upload_retryable),
       });
 
-      while (mountedRef.current) {
-        await sleep(1200);
-        if (!mountedRef.current || useAppStore.getState().processingJobId !== job.job_id) break;
-        const latest = await getProcessingStatus(job.job_id);
-        if (!mountedRef.current || useAppStore.getState().processingJobId !== job.job_id) break;
-
-        setProcessing({
-          processingStatus: latest.status,
-          processingProgress: latest.progress,
-          processingMessage: latest.message,
-          processingError: latest.error,
-        });
-
-        if (latest.status === "completed" && latest.output_video_id) {
-          const detail = await getVideoDetail(latest.output_video_id);
-          useAppStore.getState().setProcessedVideo({
-            videoId: detail.video_id,
-            objectKey: detail.filename,
-            filename: detail.filename,
-            downloadFilename: detail.download_filename,
-            sizeBytes: detail.size_bytes,
-            contentType: detail.content_type,
-            previewUrl: detail.preview_url,
-            metadata: detail.metadata,
-            isProcessed: true,
-            effectApplied: detail.effect_applied,
-          });
-          break;
-        }
-        if (latest.status === "failed") {
-          break;
-        }
-      }
+      await pollProcessingJob(job.job_id);
     } catch (err) {
       if (mountedRef.current) {
         setProcessing({
           processingStatus: "failed",
+          processingStage: "failed",
           processingMessage: "Video processing failed.",
           processingError: err instanceof Error ? err.message : "Processing failed.",
+          processingUploadRetryable: false,
         });
       }
     }
-  }, []);
+  }, [pollProcessingJob]);
+
+  const onRetryProcessUpload = useCallback(async () => {
+    const { processingJobId, processingStatus, processingUploadRetryable } =
+      useAppStore.getState();
+    if (
+      !processingJobId ||
+      !processingUploadRetryable ||
+      processingStatus === "queued" ||
+      processingStatus === "processing"
+    ) {
+      return;
+    }
+
+    const setProcessing = useAppStore.getState().setProcessingState;
+    setProcessing({
+      processingStatus: "queued",
+      processingStage: "uploading",
+      processingProgress: 92,
+      processingMessage: "Retrying cloud storage upload...",
+      processingError: null,
+      processingUploadRetryable: false,
+    });
+
+    try {
+      const job = await retryProcessingUpload(processingJobId);
+      setProcessing({
+        processingJobId: job.job_id,
+        processingStatus: job.status,
+        processingStage: job.stage ?? "uploading",
+        processingProgress: job.progress,
+        processingMessage: job.message,
+        processingUploadRetryable: Boolean(job.upload_retryable),
+      });
+      await pollProcessingJob(job.job_id);
+    } catch (err) {
+      if (mountedRef.current) {
+        setProcessing({
+          processingStatus: "failed",
+          processingStage: "failed",
+          processingMessage: "Cloud storage upload retry failed.",
+          processingError: err instanceof Error ? err.message : "Failed to retry cloud upload.",
+        });
+      }
+    }
+  }, [pollProcessingJob]);
 
   const onDownloadProcessed = useCallback(async () => {
     const { processedVideo } = useAppStore.getState();
@@ -212,6 +272,7 @@ export function useEditorWorkflow(): EditorActionHandlers {
     onCancelVideoUpload,
     onUploadBgImage,
     onProcessVideo,
+    onRetryProcessUpload,
     onDownloadProcessed,
     onRefreshVideoUrls,
   };
@@ -459,57 +520,22 @@ export function useBrollWorkflow(): BrollActionHandlers {
     }
   }, []);
 
-  const onComposeBroll = useCallback(async () => {
-    const activeVideo = getActiveVideo();
-    const { placements, brollComposeStatus, setBrollComposeState, setBrollOutputVideo } =
-      useAppStore.getState();
-
-    if (!activeVideo || placements.length === 0) return;
-    if (brollComposeStatus === "queued" || brollComposeStatus === "processing") return;
-
-    const invalid = placements.some((p) => p.start >= p.end);
-    if (invalid) {
-      setBrollComposeState({
-        brollComposeError: "Start timestamp must be strictly before End timestamp.",
-      });
-      return;
-    }
-
-    setBrollComposeState({
-      brollComposeStatus: "queued",
-      brollComposeProgress: 0,
-      brollComposeMessage: "Starting B-roll video composition...",
-      brollComposeError: null,
-    });
-
-    try {
-      const job = await startBrollCompose({
-        video_id: activeVideo.videoId,
-        placements: placements.map((p) => ({
-          clip: p.clip,
-          start: p.start,
-          end: p.end,
-        })),
-      });
-
-      setBrollComposeState({
-        brollComposeJobId: job.job_id,
-        brollComposeStatus: job.status,
-        brollComposeProgress: job.progress,
-        brollComposeMessage: job.message,
-      });
-
+  const pollBrollComposeJob = useCallback(
+    async (jobId: string) => {
+      const { setBrollComposeState, setBrollOutputVideo } = useAppStore.getState();
       while (mountedRef.current) {
         await sleep(1200);
-        if (!mountedRef.current || useAppStore.getState().brollComposeJobId !== job.job_id) break;
-        const latest = await getBrollJobStatus(job.job_id);
-        if (!mountedRef.current || useAppStore.getState().brollComposeJobId !== job.job_id) break;
+        if (!mountedRef.current || useAppStore.getState().brollComposeJobId !== jobId) break;
+        const latest = await getBrollJobStatus(jobId);
+        if (!mountedRef.current || useAppStore.getState().brollComposeJobId !== jobId) break;
 
         setBrollComposeState({
           brollComposeStatus: latest.status,
+          brollComposeStage: latest.stage ?? null,
           brollComposeProgress: latest.progress,
           brollComposeMessage: latest.message,
           brollComposeError: latest.error,
+          brollComposeUploadRetryable: Boolean(latest.upload_retryable),
         });
 
         if (latest.status === "completed" && latest.output_video_id) {
@@ -533,16 +559,115 @@ export function useBrollWorkflow(): BrollActionHandlers {
           break;
         }
       }
+    },
+    [navigate]
+  );
+
+  const onComposeBroll = useCallback(async () => {
+    const activeVideo = getActiveVideo();
+    const { placements, brollComposeStatus, setBrollComposeState } =
+      useAppStore.getState();
+
+    if (!activeVideo || placements.length === 0) return;
+    if (brollComposeStatus === "queued" || brollComposeStatus === "processing") return;
+
+    const invalid = placements.some((p) => p.start >= p.end);
+    if (invalid) {
+      setBrollComposeState({
+        brollComposeError: "Start timestamp must be strictly before End timestamp.",
+      });
+      return;
+    }
+
+    setBrollComposeState({
+      brollComposeStatus: "queued",
+      brollComposeStage: "queued",
+      brollComposeProgress: 0,
+      brollComposeMessage: "Starting B-roll video composition...",
+      brollComposeError: null,
+      brollComposeUploadRetryable: false,
+    });
+
+    try {
+      const job = await startBrollCompose({
+        video_id: activeVideo.videoId,
+        placements: placements.map((p) => ({
+          clip: p.clip,
+          start: p.start,
+          end: p.end,
+        })),
+      });
+
+      setBrollComposeState({
+        brollComposeJobId: job.job_id,
+        brollComposeStatus: job.status,
+        brollComposeStage: job.stage ?? "queued",
+        brollComposeProgress: job.progress,
+        brollComposeMessage: job.message,
+        brollComposeUploadRetryable: Boolean(job.upload_retryable),
+      });
+
+      await pollBrollComposeJob(job.job_id);
     } catch (err) {
       if (mountedRef.current) {
         setBrollComposeState({
           brollComposeStatus: "failed",
+          brollComposeStage: "failed",
           brollComposeError:
             err instanceof Error ? err.message : "B-roll video composition failed.",
+          brollComposeUploadRetryable: false,
         });
       }
     }
-  }, [navigate]);
+  }, [pollBrollComposeJob]);
+
+  const onRetryBrollUpload = useCallback(async () => {
+    const {
+      brollComposeJobId,
+      brollComposeStatus,
+      brollComposeUploadRetryable,
+      setBrollComposeState,
+    } = useAppStore.getState();
+    if (
+      !brollComposeJobId ||
+      !brollComposeUploadRetryable ||
+      brollComposeStatus === "queued" ||
+      brollComposeStatus === "processing"
+    ) {
+      return;
+    }
+
+    setBrollComposeState({
+      brollComposeStatus: "queued",
+      brollComposeStage: "uploading",
+      brollComposeProgress: 92,
+      brollComposeMessage: "Retrying B-roll cloud storage upload...",
+      brollComposeError: null,
+      brollComposeUploadRetryable: false,
+    });
+
+    try {
+      const job = await retryBrollUpload(brollComposeJobId);
+      setBrollComposeState({
+        brollComposeJobId: job.job_id,
+        brollComposeStatus: job.status,
+        brollComposeStage: job.stage ?? "uploading",
+        brollComposeProgress: job.progress,
+        brollComposeMessage: job.message,
+        brollComposeUploadRetryable: Boolean(job.upload_retryable),
+      });
+      await pollBrollComposeJob(job.job_id);
+    } catch (err) {
+      if (mountedRef.current) {
+        setBrollComposeState({
+          brollComposeStatus: "failed",
+          brollComposeStage: "failed",
+          brollComposeError:
+            err instanceof Error ? err.message : "Failed to retry B-roll cloud upload.",
+        });
+      }
+    }
+  }, [pollBrollComposeJob]);
 
   const onRefreshBrollVideoUrl = useCallback(async () => {
     const activeVideo = getActiveVideo();
@@ -569,6 +694,7 @@ export function useBrollWorkflow(): BrollActionHandlers {
     onSearchManual,
     onSyncPlacements,
     onComposeBroll,
+    onRetryBrollUpload,
     onRefreshBrollVideoUrl,
   };
 }

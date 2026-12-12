@@ -103,3 +103,14 @@ export async function startBrollCompose(params: {
     throw new Error(extractApiErrorMessage(err, "Failed to start B-roll rendering."));
   }
 }
+
+export async function retryBrollUpload(jobId: string): Promise<BrollJobStatusResponse> {
+  try {
+    const { data } = await apiClient.post<BrollJobStatusResponse>(
+      `/api/broll/${jobId}/retry-upload`
+    );
+    return data;
+  } catch (err) {
+    throw new Error(extractApiErrorMessage(err, "Failed to retry B-roll cloud upload."));
+  }
+}

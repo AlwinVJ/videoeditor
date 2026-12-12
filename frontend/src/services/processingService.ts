@@ -23,3 +23,14 @@ export async function getProcessingStatus(jobId: string): Promise<JobStatusRespo
     throw new Error(extractApiErrorMessage(err, "Failed to fetch processing job status."));
   }
 }
+
+export async function retryProcessingUpload(jobId: string): Promise<JobStatusResponse> {
+  try {
+    const { data } = await apiClient.post<JobStatusResponse>(
+      `/api/processing/${jobId}/retry-upload`
+    );
+    return data;
+  } catch (err) {
+    throw new Error(extractApiErrorMessage(err, "Failed to retry cloud storage upload."));
+  }
+}

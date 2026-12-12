@@ -16,6 +16,7 @@ export interface EditorActionHandlers {
   onCancelVideoUpload?: () => void;
   onUploadBgImage: (file: File) => Promise<void>;
   onProcessVideo: () => Promise<void>;
+  onRetryProcessUpload?: () => Promise<void>;
   onDownloadProcessed: () => Promise<void>;
   onRefreshVideoUrls: () => Promise<void>;
 }
@@ -45,9 +46,11 @@ export function EditorPage({ handlers }: { handlers?: EditorActionHandlers }) {
     uploadProgress,
     uploadStatusMessage,
     processingStatus,
+    processingStage,
     processingProgress,
     processingMessage,
     processingError,
+    processingUploadRetryable,
     setSourceVideo,
     setBackgroundImage,
     setEffect,
@@ -292,7 +295,13 @@ export function EditorPage({ handlers }: { handlers?: EditorActionHandlers }) {
                 {isBusy && (
                   <StatusBanner
                     variant="processing"
-                    title={`Processing video... ${processingProgress}%`}
+                    title={
+                      processingStage === "uploading"
+                        ? "Uploading processed video..."
+                        : processingStage === "verifying"
+                          ? "Verifying cloud upload..."
+                          : `Processing video... ${processingProgress}%`
+                    }
                     description={processingMessage}
                   />
                 )}
@@ -304,11 +313,29 @@ export function EditorPage({ handlers }: { handlers?: EditorActionHandlers }) {
                   />
                 )}
                 {processingStatus === "failed" && (
-                  <StatusBanner
-                    variant="error"
-                    title="Processing failed"
-                    description={processingError || "An unexpected error occurred."}
-                  />
+                  <div className="space-y-2">
+                    <StatusBanner
+                      variant="error"
+                      title={
+                        processingUploadRetryable
+                          ? "Cloud storage upload failed"
+                          : "Processing failed"
+                      }
+                      description={processingError || "An unexpected error occurred."}
+                    />
+                    {processingUploadRetryable && handlers?.onRetryProcessUpload && (
+                      <div className="flex justify-end">
+                        <Button
+                          variant="secondary"
+                          size="sm"
+                          onClick={() => handlers.onRetryProcessUpload?.()}
+                        >
+                          <RotateCcw className="h-3.5 w-3.5" />
+                          Retry Cloud Upload
+                        </Button>
+                      </div>
+                    )}
+                  </div>
                 )}
               </div>
             )}

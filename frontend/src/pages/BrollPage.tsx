@@ -7,6 +7,7 @@ import {
   FileText,
   ImagePlus,
   Play,
+  RotateCcw,
   Search,
   Sparkles,
   Trash2,
@@ -32,6 +33,7 @@ export interface BrollActionHandlers {
   onSearchManual: (query: string) => Promise<void>;
   onSyncPlacements: () => Promise<void>;
   onComposeBroll: () => Promise<void>;
+  onRetryBrollUpload?: () => Promise<void>;
   onRefreshBrollVideoUrl: () => Promise<void>;
 }
 
@@ -66,9 +68,11 @@ export function BrollPage({ handlers }: { handlers?: BrollActionHandlers }) {
     selectedClips,
     placements,
     brollComposeStatus,
+    brollComposeStage,
     brollComposeProgress,
     brollComposeMessage,
     brollComposeError,
+    brollComposeUploadRetryable,
     setBrollTargetVideo,
     toggleClipSelection,
     removeSelectedClip,
@@ -636,7 +640,13 @@ export function BrollPage({ handlers }: { handlers?: BrollActionHandlers }) {
                   onClick={() => handlers?.onComposeBroll()}
                 >
                   <Play className="h-3.5 w-3.5 fill-current" />
-                  {isComposing ? `Generating (${brollComposeProgress}%)...` : "Generate B-roll"}
+                  {isComposing
+                    ? brollComposeStage === "uploading"
+                      ? "Uploading output..."
+                      : brollComposeStage === "verifying"
+                        ? "Verifying upload..."
+                        : `Generating (${brollComposeProgress}%)...`
+                    : "Generate B-roll"}
                 </Button>
               </div>
             </div>
@@ -649,12 +659,29 @@ export function BrollPage({ handlers }: { handlers?: BrollActionHandlers }) {
             )}
 
             {brollComposeError && (
-              <StatusBanner
-                variant="error"
-                title="B-roll Generation Error"
-                description={brollComposeError}
-                className="mt-3"
-              />
+              <div className="mt-3 space-y-2">
+                <StatusBanner
+                  variant="error"
+                  title={
+                    brollComposeUploadRetryable
+                      ? "Cloud storage upload failed"
+                      : "B-roll Generation Error"
+                  }
+                  description={brollComposeError}
+                />
+                {brollComposeUploadRetryable && handlers?.onRetryBrollUpload && (
+                  <div className="flex justify-end">
+                    <Button
+                      variant="secondary"
+                      size="sm"
+                      onClick={() => handlers.onRetryBrollUpload?.()}
+                    >
+                      <RotateCcw className="h-3.5 w-3.5" />
+                      Retry Cloud Upload
+                    </Button>
+                  </div>
+                )}
+              </div>
             )}
           </div>
         </div>

@@ -140,11 +140,13 @@ export interface JobStatusResponse {
   job_id: string;
   job_type: string;
   status: JobStatus;
+  stage?: string | null;
   progress: number;
   message: string;
   video_id: string | null;
   output_video_id: string | null;
   error: string | null;
+  upload_retryable?: boolean;
   created_at: string;
   updated_at: string;
 }
@@ -221,12 +223,14 @@ export interface BrollJobStatusResponse {
   job_id: string;
   job_type: string;
   status: JobStatus;
+  stage?: string | null;
   progress: number;
   message: string;
   video_id: string | null;
   segments: TranscriptSegment[] | null;
   output_video_id: string | null;
   error: string | null;
+  upload_retryable?: boolean;
   created_at: string;
   updated_at: string;
 }
