@@ -86,3 +86,21 @@ Backblaze B2 buckets retain prior file versions by default unless lifecycle rule
 | `thumbnails/` | `7` | `1` | Expire preview thumbnails after 7 days |
 
 You can also apply equivalent S3 lifecycle rules via the S3-compatible `put_bucket_lifecycle_configuration` API.
+
+---
+
+## 6. Processed Output Upload Workflow & Troubleshooting
+
+After OpenCV/MediaPipe/FFmpeg renders a processed or B-roll video locally inside `backend/temp/jobs/{job_id}/`, the backend uploads the finished MP4 directly to `processed/{job_id}/output.mp4` using `B2StorageService.upload_file_verified`:
+
+1. **Local Output Validation:** Confirms the file exists, is a regular non-empty file (`> 0` bytes), and opens cleanly for reading (`PermissionError` / closed-handle verification).
+2. **Transfer Tuning:** Uses a dedicated boto3 transfer client (`connect_timeout=15`, `read_timeout=120`, `retries.max_attempts=4`) with bounded `TransferConfig(max_concurrency=4)` aligned with `MULTIPART_THRESHOLD_MB` and `MULTIPART_PART_SIZE_MB`, preventing uplink saturation and premature 6-second health-probe `ReadTimeoutError` failures.
+3. **Bounded Retries & Multipart Cleanup:** Retries transient network/timeout/5xx errors with exponential backoff and calls `list_multipart_uploads` + `abort_multipart_upload` to clean incomplete uploads for that key before retrying. Authentication (`InvalidAccessKeyId`), permission (`AccessDenied`), and missing-bucket (`NoSuchBucket`) failures fail immediately without pointless retries.
+4. **Post-Upload Verification:** Issues `head_object` on `processed/{job_id}/output.mp4` to confirm the object exists and its stored `ContentLength` matches the local output file size before marking the job `completed`.
+5. **Safe Output Retention on Failure:** If encoding succeeded and only the B2 upload failed, temporary input files are deleted while the rendered output file stays on disk (`upload_retryable: true`) so the user can trigger **Retry Cloud Upload** (`POST /api/processing/{job_id}/retry-upload` or `POST /api/broll/{job_id}/retry-upload`) without re-processing the video.
+
+### Common Output Upload Errors
+
+- **Timed out while uploading output video:** Verify backend outbound network stability and `B2_ENDPOINT_URL`; use **Retry Cloud Upload** in the UI to resume uploading the retained output.
+- **Authentication failed / Access denied:** Verify `B2_ACCESS_KEY_ID`, `B2_SECRET_ACCESS_KEY`, and that the scoped Backblaze Application Key includes `writeFiles`, `readFiles`, `listFiles`, and `deleteFiles` for the target bucket.
+- **Bucket not found:** Confirm `B2_BUCKET_NAME` and `B2_REGION` match the configured `B2_ENDPOINT_URL`.
