@@ -92,6 +92,7 @@ def test_cors_allows_configured_origin(test_context):
 
 def test_production_wildcard_cors_rejected():
     s = Settings(
+        _env_file=None,
         APP_ENV="production",
         FRONTEND_ORIGIN="*",
         B2_ENDPOINT_URL="https://s3.us-west-004.backblazeb2.com",
@@ -105,7 +106,7 @@ def test_production_wildcard_cors_rejected():
 
 
 def test_production_missing_b2_raises_on_startup():
-    s = Settings(APP_ENV="production", FRONTEND_ORIGIN="https://aideo.vercel.app")
+    s = Settings(_env_file=None, APP_ENV="production", FRONTEND_ORIGIN="https://aideo.vercel.app")
     with pytest.raises(RuntimeError, match="Invalid production configuration"):
         s.validate_startup_config()
 

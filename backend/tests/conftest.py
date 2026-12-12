@@ -33,6 +33,7 @@ from services.video_service import VideoService
 def isolated_env(tmp_path):
     """Build test Settings backed by ephemeral tmp_path and mock B2 credentials."""
     return Settings(
+        _env_file=None,
         APP_ENV="test",
         FRONTEND_ORIGIN="http://localhost:5173",
         B2_ENDPOINT_URL="https://s3.us-west-004.backblazeb2.com",

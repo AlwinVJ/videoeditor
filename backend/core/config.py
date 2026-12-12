@@ -1,9 +1,10 @@
 """
-core/config.py - Centralized configuration and secrets management.
+core/config.py - Centralized configuration and secrets retrieval.
 
-Provides unified retrieval of environment variables and API keys across:
-- Local development (.env file via python-dotenv / os.environ)
-- Production deployments (Render / container environment variables)
+Delegates `.env` resolution and precedence cleanly to `config.settings.Settings`:
+1. Operating system environment variables (`os.environ`)
+2. `backend/.env`
+3. Repository root `.env`
 
 Security:
 - Never prints, logs, or exposes raw secrets/API keys.
@@ -11,40 +12,34 @@ Security:
 """
 
 import os
-from pathlib import Path
 from typing import Optional
 
-try:
-    from dotenv import load_dotenv
-
-    # Load .env from backend directory or repository root if present
-    _core_dir = Path(__file__).resolve().parent
-    _backend_dir = _core_dir.parent
-    _root_dir = _backend_dir.parent
-    for _env_path in (_backend_dir / ".env", _root_dir / ".env"):
-        if _env_path.exists():
-            load_dotenv(dotenv_path=_env_path, override=False)
-    load_dotenv(override=False)
-except ImportError:
-    pass
+from config.settings import get_settings, is_placeholder_value
 
 
 def get_secret(key: str, default: Optional[str] = None) -> Optional[str]:
     """
-    Retrieve a configuration secret or API key from environment variables.
+    Retrieve a configuration secret or API key.
 
     Order of precedence:
-    1. Exact environment variable (e.g., GROQ_API_KEY)
-    2. Lowercase environment variable (e.g., groq_api_key)
-    3. Default fallback value
+    1. Exact OS environment variable (e.g., GROQ_API_KEY)
+    2. Lowercase OS environment variable (e.g., groq_api_key)
+    3. Centralized `Settings` (backed by backend/.env > root .env)
+    4. Default fallback value
     """
-    env_val = os.getenv(key)
-    if env_val is not None and str(env_val).strip():
-        return str(env_val).strip()
+    for candidate_key in (key, key.lower()):
+        env_val = os.getenv(candidate_key)
+        if env_val is not None:
+            cleaned = str(env_val).strip()
+            if cleaned and not is_placeholder_value(cleaned):
+                return cleaned
 
-    env_val_lower = os.getenv(key.lower())
-    if env_val_lower is not None and str(env_val_lower).strip():
-        return str(env_val_lower).strip()
+    settings = get_settings()
+    settings_val = getattr(settings, key.upper(), None)
+    if settings_val is not None:
+        cleaned = str(settings_val).strip()
+        if cleaned and not is_placeholder_value(cleaned):
+            return cleaned
 
     return default
 
@@ -61,8 +56,8 @@ def get_required_secret(
     if not val:
         display_name = friendly_name or key
         msg = (
-            f"{display_name} not found. Please ensure '{key}' is configured in your "
-            f"backend .env file or deployment environment variables."
+            f"{display_name} not found. Please ensure '{key}' is configured in "
+            f"backend/.env or deployment environment variables."
         )
         if help_context:
             msg += f" {help_context}"
@@ -71,12 +66,12 @@ def get_required_secret(
 
 
 def get_groq_api_key() -> str:
-    """Retrieve the Groq API key from environment variables."""
+    """Retrieve the Groq API key from centralized configuration."""
     return get_required_secret("GROQ_API_KEY", friendly_name="Groq API key")
 
 
 def get_pixabay_api_key() -> str:
-    """Retrieve the Pixabay API key from environment variables."""
+    """Retrieve the Pixabay API key from centralized configuration."""
     return get_required_secret("PIXABAY_API_KEY", friendly_name="Pixabay API key")
 
 
