@@ -27,6 +27,9 @@ Because the React frontend uploads videos directly to Backblaze B2 via presigned
 
 **Critical for Multipart Uploads:** `exposeHeaders` **must** include `ETag`. Without `ETag` exposed in the CORS response headers, the browser cannot read part ETags to finalize `/api/uploads/multipart/complete`.
 
+> **Troubleshooting `OPTIONS 403` / Immediate `multipart/abort`:**
+> If your backend logs show `/api/uploads/multipart/init` and `/api/uploads/multipart/presign-part` returning `200`, immediately followed by `/api/uploads/multipart/abort`, verify your B2 bucket CORS rules exist (Backblaze returns `NoSuchCorsConfiguration` / HTTP `403` on browser `OPTIONS` preflight when CORS is unconfigured) and allow `"s3_put"` from `http://localhost:5173`.
+
 In the Backblaze B2 Bucket Settings -> **CORS Rules** (S3-compatible API rules):
 
 ```json
