@@ -724,4 +724,66 @@ describe("AIdeo Frontend Application", () => {
       expect.anything()
     );
   });
+
+  it("distinguishes output upload stages and triggers retry cloud upload", async () => {
+    const mockRetry = vi.fn().mockResolvedValue(undefined);
+    useAppStore.getState().setSourceVideo({
+      videoId: "vid_stage",
+      objectKey: "uploads/vid_stage/original.mp4",
+      filename: "clip.mp4",
+      sizeBytes: 1024000,
+      contentType: "video/mp4",
+      previewUrl: "https://b2.example.com/orig.mp4",
+      metadata: { width: 1280, height: 720, fps: 30, total_frames: 300, duration: 10 },
+      isProcessed: false,
+    });
+
+    renderWithRouter("/editor", {
+      editorHandlers: {
+        onUploadVideo: vi.fn(),
+        onUploadBgImage: vi.fn(),
+        onProcessVideo: vi.fn(),
+        onRetryProcessUpload: mockRetry,
+        onDownloadProcessed: vi.fn(),
+        onRefreshVideoUrls: vi.fn(),
+      },
+    });
+
+    useAppStore.getState().setProcessingState({
+      processingStatus: "processing",
+      processingStage: "uploading",
+      processingProgress: 92,
+      processingMessage: "Uploading processed video to cloud storage...",
+    });
+
+    await waitFor(() => {
+      expect(screen.getByText("Uploading processed video...")).toBeInTheDocument();
+    });
+
+    useAppStore.getState().setProcessingState({
+      processingStatus: "processing",
+      processingStage: "verifying",
+      processingProgress: 98,
+      processingMessage: "Verifying uploaded video in cloud storage...",
+    });
+
+    await waitFor(() => {
+      expect(screen.getByText("Verifying cloud upload...")).toBeInTheDocument();
+    });
+
+    useAppStore.getState().setProcessingState({
+      processingStatus: "failed",
+      processingStage: "failed",
+      processingUploadRetryable: true,
+      processingError: "Timed out while uploading output video to Backblaze B2.",
+    });
+
+    await waitFor(() => {
+      expect(screen.getByText("Cloud storage upload failed")).toBeInTheDocument();
+      expect(screen.getByText("Retry Cloud Upload")).toBeInTheDocument();
+    });
+
+    fireEvent.click(screen.getByText("Retry Cloud Upload"));
+    expect(mockRetry).toHaveBeenCalledTimes(1);
+  });
 });

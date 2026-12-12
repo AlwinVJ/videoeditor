@@ -1,9 +1,17 @@
+from unittest.mock import MagicMock
+from botocore.exceptions import ClientError, ReadTimeoutError
 import pytest
 
 from config.settings import Settings
 from services.storage_service import (
     B2StorageService,
+    StorageAuthenticationError,
+    StorageBucketNotFoundError,
     StorageConfigurationError,
+    StorageMultipartError,
+    StoragePermissionError,
+    StorageTimeoutError,
+    StorageUploadVerificationError,
     StorageValidationError,
 )
 from services.video_service import generate_clean_download_filename
@@ -413,3 +421,120 @@ def test_multipart_validation_rejects_invalid_part_number_missing_etag_and_size_
     )
     assert gap_resp.status_code == 400
     assert "contiguous" in gap_resp.json()["detail"].lower()
+
+
+def test_b2_client_transfer_config_and_timeouts(isolated_env):
+    svc = B2StorageService(isolated_env)
+    api_cfg = svc.client._client_config
+    transfer_cfg = svc.transfer_client._client_config
+    assert api_cfg.connect_timeout == 4
+    assert api_cfg.read_timeout == 6
+    assert transfer_cfg.connect_timeout == 15
+    assert transfer_cfg.read_timeout == 120
+    assert (
+        transfer_cfg.retries.get("total_max_attempts", 0) >= 4
+        or transfer_cfg.retries.get("max_attempts", 0) >= 4
+    )
+
+    tc = svc._build_transfer_config()
+    assert tc.multipart_threshold == isolated_env.multipart_threshold_bytes
+    assert tc.multipart_chunksize == isolated_env.multipart_part_size_bytes
+    assert tc.max_concurrency == 4
+
+
+def test_upload_file_verified_handles_failures_and_retries(isolated_env, tmp_path):
+    valid_file = tmp_path / "output.mp4"
+    valid_file.write_bytes(b"\x00\x00\x00\x18ftypmp42" + b"a" * 2048)
+    empty_file = tmp_path / "empty.mp4"
+    empty_file.write_bytes(b"")
+    missing_file = tmp_path / "missing.mp4"
+    key = "processed/job_test123/output.mp4"
+
+    mock_s3 = MagicMock()
+    svc = B2StorageService(isolated_env, s3_client=mock_s3, upload_retry_backoff_seconds=0.0)
+
+    # 1. Missing or empty local files rejected before calling S3
+    with pytest.raises(FileNotFoundError):
+        svc.upload_file_verified(missing_file, key)
+    with pytest.raises(StorageValidationError, match="empty"):
+        svc.upload_file_verified(empty_file, key)
+    mock_s3.upload_file.assert_not_called()
+
+    # 2. Non-retryable auth, permission, and bucket errors fail on 1st attempt without retry
+    for code, exc_cls in [
+        ("InvalidAccessKeyId", StorageAuthenticationError),
+        ("AccessDenied", StoragePermissionError),
+        ("NoSuchBucket", StorageBucketNotFoundError),
+    ]:
+        mock_s3.reset_mock()
+        mock_s3.list_multipart_uploads.return_value = {"Uploads": []}
+        mock_s3.upload_file.side_effect = ClientError(
+            {"Error": {"Code": code, "Message": code}}, "PutObject"
+        )
+        with pytest.raises(exc_cls):
+            svc.upload_file_verified(valid_file, key, max_attempts=3)
+        assert mock_s3.upload_file.call_count == 1
+
+    # 3. Transient ReadTimeoutError aborts incomplete multipart upload, retries, then verifies size
+    attempts = {"count": 0}
+
+    def flaky_upload(Filename, Bucket, Key, ExtraArgs=None):
+        attempts["count"] += 1
+        if attempts["count"] == 1:
+            raise ReadTimeoutError(endpoint_url="https://s3.us-west-004.backblazeb2.com")
+
+    mock_s3.reset_mock()
+    mock_s3.upload_file.side_effect = flaky_upload
+    mock_s3.list_multipart_uploads.return_value = {
+        "Uploads": [{"Key": key, "UploadId": "orphan_mpu_1"}]
+    }
+    mock_s3.head_object.return_value = {
+        "ContentLength": valid_file.stat().st_size,
+        "ContentType": "video/mp4",
+        "ETag": '"verified-etag"',
+    }
+
+    res = svc.upload_file_verified(
+        valid_file,
+        key,
+        job_id="job_test123",
+        input_key="uploads/vid_1/original.mp4",
+        max_attempts=3,
+    )
+    assert attempts["count"] == 2
+    mock_s3.abort_multipart_upload.assert_called_once_with(
+        Bucket=isolated_env.B2_BUCKET_NAME,
+        Key=key,
+        UploadId="orphan_mpu_1",
+    )
+    assert res["size_bytes"] == valid_file.stat().st_size
+    assert res["etag"] == "verified-etag"
+
+    # 4. Persistent timeout and interrupted multipart errors surface typed exceptions
+    mock_s3.reset_mock()
+    mock_s3.list_multipart_uploads.return_value = {"Uploads": []}
+    mock_s3.upload_file.side_effect = ReadTimeoutError(
+        endpoint_url="https://s3.us-west-004.backblazeb2.com"
+    )
+    with pytest.raises(StorageTimeoutError):
+        svc.upload_file_verified(valid_file, key, max_attempts=2)
+    assert mock_s3.upload_file.call_count == 2
+
+    mock_s3.reset_mock()
+    mock_s3.upload_file.side_effect = ClientError(
+        {"Error": {"Code": "InvalidPart", "Message": "Corrupt part"}},
+        "CompleteMultipartUpload",
+    )
+    with pytest.raises(StorageMultipartError):
+        svc.upload_file_verified(valid_file, key, max_attempts=2)
+
+    # 5. Size mismatch during head_object verification rejects completion
+    mock_s3.reset_mock()
+    mock_s3.upload_file.side_effect = lambda *_a, **_kw: None
+    mock_s3.head_object.return_value = {
+        "ContentLength": 12,
+        "ContentType": "video/mp4",
+        "ETag": '"bad-size"',
+    }
+    with pytest.raises(StorageUploadVerificationError, match="size mismatch"):
+        svc.upload_file_verified(valid_file, key, max_attempts=2)
