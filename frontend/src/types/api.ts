@@ -9,6 +9,8 @@ export interface VideoMetadata {
 export type ServiceStatus =
   | "connected"
   | "configured"
+  | "authentication_failed"
+  | "bucket_inaccessible"
   | "unavailable"
   | "not_configured"
   | "not_implemented";
@@ -16,6 +18,7 @@ export type ServiceStatus =
 export interface ServiceDiagnostic {
   status: ServiceStatus;
   configured: boolean;
+  connected?: boolean;
   available: boolean;
   message: string;
   version?: string | null;

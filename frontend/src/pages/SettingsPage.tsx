@@ -31,6 +31,10 @@ function statusBadgeProps(status: ServiceStatus | "unknown"): {
       return { label: "Connected", variant: "emerald" };
     case "configured":
       return { label: "Configured", variant: "violet" };
+    case "authentication_failed":
+      return { label: "Auth Failed", variant: "danger" };
+    case "bucket_inaccessible":
+      return { label: "Bucket Inaccessible", variant: "danger" };
     case "unavailable":
       return { label: "Unavailable", variant: "danger" };
     case "not_configured":
@@ -268,7 +272,14 @@ export function SettingsPage() {
                         </span>
                       )}
                     </div>
-                    <Badge variant={badge.variant}>{badge.label}</Badge>
+                    <div className="flex items-center gap-1.5">
+                      {diag?.configured &&
+                        diag.status !== "connected" &&
+                        diag.status !== "configured" && (
+                          <Badge variant="violet">Env Configured</Badge>
+                        )}
+                      <Badge variant={badge.variant}>{badge.label}</Badge>
+                    </div>
                   </div>
                   {diag?.message && (
                     <p className="text-[11px] leading-relaxed text-[#7A7F99]">{diag.message}</p>

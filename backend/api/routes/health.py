@@ -3,12 +3,12 @@ import os
 import re
 import shutil
 import subprocess
-from typing import Optional
+import time
+from typing import Any, Dict, Optional, Tuple
 import urllib.error
 import urllib.parse
 import urllib.request
 
-from botocore.exceptions import BotoCoreError, ClientError
 from fastapi import APIRouter, Depends, Query
 
 from api.dependencies import get_app_settings, get_storage_service
@@ -20,9 +20,12 @@ from schemas.common import (
     ServiceAvailability,
     ServiceDiagnostic,
 )
-from services.storage_service import B2StorageService, StorageConfigurationError
+from services.storage_service import B2StorageService
 
 router = APIRouter(tags=["health"])
+
+_B2_PROBE_CACHE: Dict[str, Tuple[float, Dict[str, Any]]] = {}
+_B2_PROBE_CACHE_TTL_SECONDS = 30.0
 
 
 def _utc_now_iso() -> str:
@@ -70,6 +73,7 @@ def _check_ffmpeg() -> ServiceDiagnostic:
         return ServiceDiagnostic(
             status="connected",
             configured=True,
+            connected=True,
             available=True,
             version=version,
             message=f"FFmpeg ready ({version}).",
@@ -84,60 +88,47 @@ def _check_ffmpeg() -> ServiceDiagnostic:
         )
 
 
-def _check_b2_storage(settings: Settings, storage: B2StorageService) -> ServiceDiagnostic:
-    """Verify Backblaze B2 configuration and bucket accessibility without leaking secrets."""
-    missing = settings.missing_b2_fields()
-    if missing:
+def _check_b2_storage(
+    settings: Settings,
+    storage: B2StorageService,
+    probe: bool = False,
+) -> ServiceDiagnostic:
+    """
+    Verify Backblaze B2 configuration and connectivity without leaking secrets.
+    Uses a short TTL cache during non-probe calls in non-test environments so
+    frequent UI/load-balancer health checks do not issue redundant B2 API calls.
+    """
+    if not settings.is_b2_configured:
+        missing = settings.missing_b2_fields()
         return ServiceDiagnostic(
             status="not_configured",
             configured=False,
+            connected=False,
             available=False,
-            message=f"Missing Backblaze B2 configuration: {', '.join(missing)}.",
+            message="Backblaze B2 storage is not configured. Missing environment variables: "
+            + ", ".join(missing),
             details={"missing_fields": missing},
         )
 
-    try:
-        storage.client.head_bucket(Bucket=settings.B2_BUCKET_NAME)
-        return ServiceDiagnostic(
-            status="connected",
-            configured=True,
-            available=True,
-            message="Backblaze B2 bucket is reachable and credentials authenticated.",
-            details={
-                "bucket": settings.B2_BUCKET_NAME,
-                "region": settings.B2_REGION,
-            },
-        )
-    except StorageConfigurationError as exc:
-        return ServiceDiagnostic(
-            status="not_configured",
-            configured=False,
-            available=False,
-            message=str(exc),
-        )
-    except ClientError as exc:
-        code = exc.response.get("Error", {}).get("Code", "ClientError")
-        return ServiceDiagnostic(
-            status="unavailable",
-            configured=True,
-            available=False,
-            message=f"Backblaze B2 bucket check failed ({code}). Verify bucket name, permissions, and endpoint.",
-            details={"error_code": str(code)},
-        )
-    except BotoCoreError as exc:
-        return ServiceDiagnostic(
-            status="unavailable",
-            configured=True,
-            available=False,
-            message=f"Backblaze B2 network/client error ({type(exc).__name__}).",
-        )
-    except Exception as exc:
-        return ServiceDiagnostic(
-            status="unavailable",
-            configured=True,
-            available=False,
-            message=f"Backblaze B2 connectivity check failed ({type(exc).__name__}).",
-        )
+    cache_key = storage._compute_fingerprint(settings)
+    now = time.monotonic()
+    if not probe and settings.APP_ENV != "test":
+        cached = _B2_PROBE_CACHE.get(cache_key)
+        if cached and (now - cached[0]) < _B2_PROBE_CACHE_TTL_SECONDS:
+            return ServiceDiagnostic(**cached[1])
+
+    diag = storage.diagnose_connectivity(live_check=True, settings_override=settings)
+    diag_payload = {
+        "status": diag["status"],
+        "configured": diag["configured"],
+        "connected": diag["connected"],
+        "available": diag["available"],
+        "message": diag["message"],
+        "details": diag.get("details", {}),
+    }
+    if settings.APP_ENV != "test":
+        _B2_PROBE_CACHE[cache_key] = (now, diag_payload)
+    return ServiceDiagnostic(**diag_payload)
 
 
 def _check_groq(settings: Settings, probe: bool = False) -> ServiceDiagnostic:
@@ -159,6 +150,7 @@ def _check_groq(settings: Settings, probe: bool = False) -> ServiceDiagnostic:
             return ServiceDiagnostic(
                 status="connected",
                 configured=True,
+                connected=True,
                 available=True,
                 message="Groq API authenticated and reachable.",
             )
@@ -201,6 +193,7 @@ def _check_pixabay(settings: Settings, probe: bool = False) -> ServiceDiagnostic
                     return ServiceDiagnostic(
                         status="connected",
                         configured=True,
+                        connected=True,
                         available=True,
                         message="Pixabay Video API key verified and reachable.",
                     )
@@ -255,14 +248,14 @@ def health_check(
     settings: Settings = Depends(get_app_settings),
     storage: B2StorageService = Depends(get_storage_service),
 ) -> HealthResponse:
-    b2_diag = _check_b2_storage(settings, storage)
+    b2_diag = _check_b2_storage(settings, storage, probe=probe)
     groq_diag = _check_groq(settings, probe=probe)
     pixabay_diag = _check_pixabay(settings, probe=probe)
     ffmpeg_diag = _check_ffmpeg()
 
     warnings = list(settings.validate_startup_config())
     for diag in (b2_diag, groq_diag, pixabay_diag, ffmpeg_diag):
-        if diag.status == "unavailable" and diag.message not in warnings:
+        if diag.status in {"unavailable", "authentication_failed", "bucket_inaccessible"} and diag.message not in warnings:
             warnings.append(diag.message)
 
     return HealthResponse(
@@ -271,9 +264,9 @@ def health_check(
         environment=settings.APP_ENV,
         checked_at=_utc_now_iso(),
         services=ServiceAvailability(
-            storage_configured=settings.is_b2_configured and b2_diag.available,
-            groq_configured=settings.is_groq_configured and groq_diag.available,
-            pixabay_configured=settings.is_pixabay_configured and pixabay_diag.available,
+            storage_configured=settings.is_b2_configured,
+            groq_configured=settings.is_groq_configured,
+            pixabay_configured=settings.is_pixabay_configured,
             ffmpeg_available=ffmpeg_diag.available,
         ),
         service_details={

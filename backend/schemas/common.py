@@ -5,6 +5,8 @@ from pydantic import BaseModel, Field
 ServiceStatusLiteral = Literal[
     "connected",
     "configured",
+    "authentication_failed",
+    "bucket_inaccessible",
     "unavailable",
     "not_configured",
     "not_implemented",
@@ -27,6 +29,7 @@ class ServiceAvailability(BaseModel):
 class ServiceDiagnostic(BaseModel):
     status: ServiceStatusLiteral
     configured: bool
+    connected: bool = False
     available: bool
     message: str
     version: Optional[str] = None

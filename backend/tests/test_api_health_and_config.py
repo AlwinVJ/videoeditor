@@ -48,8 +48,9 @@ def test_health_reports_missing_env_and_b2_failure_without_exposing_secrets(test
     app = client.app
     storage = test_context["storage"]
 
-    # Case 1: Missing Groq & Pixabay keys, failing B2 head_bucket
+    # Case 1: Missing Groq & Pixabay keys, bucket inaccessible (403 Access Denied)
     broken_settings = Settings(
+        _env_file=None,
         APP_ENV="test",
         FRONTEND_ORIGIN="http://localhost:5173",
         B2_ENDPOINT_URL="https://s3.us-west-004.backblazeb2.com",
@@ -71,10 +72,12 @@ def test_health_reports_missing_env_and_b2_failure_without_exposing_secrets(test
     raw_text = resp.text
     assert "super_secret_app_key_never_leak" not in raw_text
     assert "secret_key_id_never_leak" not in raw_text
-    assert body["service_details"]["storage"]["status"] == "unavailable"
+    assert body["service_details"]["storage"]["status"] == "bucket_inaccessible"
+    assert body["service_details"]["storage"]["configured"] is True
+    assert body["service_details"]["storage"]["connected"] is False
     assert body["service_details"]["groq"]["status"] == "not_configured"
     assert body["service_details"]["pixabay"]["status"] == "not_configured"
-    assert body["services"]["storage_configured"] is False
+    assert body["services"]["storage_configured"] is True
 
 
 def test_cors_allows_configured_origin(test_context):
