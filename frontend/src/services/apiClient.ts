@@ -47,7 +47,11 @@ export function extractApiErrorMessage(error: unknown, fallback = "Request faile
       return "The backend server is taking longer than expected to respond (possibly waking from cold start). Please retry in a moment.";
     }
     if (!axiosErr.response) {
-      return "Unable to reach the AIdeo backend API. Verify VITE_API_BASE_URL and ensure the backend server is running.";
+      const target = getApiBaseUrl();
+      if (!target) {
+        return "VITE_API_BASE_URL is not configured. Set it in frontend/.env and restart Vite.";
+      }
+      return `Unable to reach the AIdeo backend API at ${target}. Verify the backend server is running and CORS allows this origin.`;
     }
     const payload = axiosErr.response.data;
     if (payload && typeof payload === "object") {
