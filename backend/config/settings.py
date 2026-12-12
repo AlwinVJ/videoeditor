@@ -150,10 +150,17 @@ class Settings(BaseSettings):
     def cors_origins(self) -> List[str]:
         raw = (self.FRONTEND_ORIGIN or "").strip()
         if not raw:
-            return ["http://localhost:5173"]
-        origins = [o.strip().rstrip("/") for o in raw.split(",") if o.strip()]
+            origins = ["http://localhost:5173"]
+        else:
+            origins = [o.strip().rstrip("/") for o in raw.split(",") if o.strip()]
         if self.APP_ENV == "production" and "*" in origins:
             raise ValueError("Wildcard '*' in FRONTEND_ORIGIN is not permitted in production.")
+        # In local development, browsers frequently alternate between localhost and 127.0.0.1
+        if self.APP_ENV != "production":
+            if "http://localhost:5173" in origins and "http://127.0.0.1:5173" not in origins:
+                origins.append("http://127.0.0.1:5173")
+            elif "http://127.0.0.1:5173" in origins and "http://localhost:5173" not in origins:
+                origins.append("http://localhost:5173")
         return origins
 
     @property
