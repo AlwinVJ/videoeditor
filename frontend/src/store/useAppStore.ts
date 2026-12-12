@@ -36,8 +36,13 @@ interface AppStoreState {
   // Backend connectivity & authoritative limits
   backendHealth: HealthResponse | null;
   backendHealthError: string | null;
+  backendHealthErrorTitle: string | null;
   limitsConfig: LimitsConfigResponse | null;
-  setBackendHealth: (health: HealthResponse | null, error?: string | null) => void;
+  setBackendHealth: (
+    health: HealthResponse | null,
+    error?: string | null,
+    errorTitle?: string | null
+  ) => void;
   setLimitsConfig: (limits: LimitsConfigResponse | null) => void;
 
   // Editor state
@@ -148,9 +153,14 @@ const initialBrollData = {
 export const useAppStore = create<AppStoreState>((set, get) => ({
   backendHealth: null,
   backendHealthError: null,
+  backendHealthErrorTitle: null,
   limitsConfig: null,
-  setBackendHealth: (health, error = null) =>
-    set({ backendHealth: health, backendHealthError: error }),
+  setBackendHealth: (health, error = null, errorTitle = null) =>
+    set({
+      backendHealth: health,
+      backendHealthError: error,
+      backendHealthErrorTitle: errorTitle,
+    }),
   setLimitsConfig: (limits) => set({ limitsConfig: limits }),
 
   sourceVideo: null,

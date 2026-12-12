@@ -16,8 +16,12 @@ import { Card } from "@/components/common/Card";
 import { Badge } from "@/components/common/Badge";
 import { Button } from "@/components/common/Button";
 import { StatusBanner } from "@/components/common/Alert";
-import { extractApiErrorMessage, getApiBaseUrl, isApiBaseConfigured } from "@/services/apiClient";
-import { fetchBackendHealth, fetchLimitsConfig } from "@/services/healthService";
+import { getApiBaseUrl, isApiBaseConfigured } from "@/services/apiClient";
+import {
+  diagnoseBackendConnectionError,
+  fetchBackendHealth,
+  fetchLimitsConfig,
+} from "@/services/healthService";
 import { useAppStore } from "@/store/useAppStore";
 import type { ServiceDiagnostic, ServiceStatus } from "@/types/api";
 import { formatFileSize, formatUploadLimitLabel } from "@/utils/format";
@@ -50,6 +54,7 @@ export function SettingsPage() {
   const {
     backendHealth,
     backendHealthError,
+    backendHealthErrorTitle,
     limitsConfig,
     setBackendHealth,
     setLimitsConfig,
@@ -76,9 +81,10 @@ export function SettingsPage() {
       setLastCheckedLocal(new Date().toLocaleTimeString());
 
       if (healthRes.status === "fulfilled") {
-        setBackendHealth(healthRes.value, null);
+        setBackendHealth(healthRes.value, null, null);
       } else {
-        setBackendHealth(null, extractApiErrorMessage(healthRes.reason));
+        const diag = await diagnoseBackendConnectionError(healthRes.reason);
+        setBackendHealth(null, diag.message, diag.title);
       }
 
       if (limitsRes.status === "fulfilled") {
@@ -187,23 +193,31 @@ export function SettingsPage() {
       {!apiConfigured && (
         <StatusBanner
           variant="error"
-          title="Backend API URL Missing"
-          description="VITE_API_BASE_URL is not configured. Add it to frontend/.env locally or Vercel Environment Variables in production."
+          title="Configuration Error"
+          description="The frontend API base URL is missing or invalid. Set VITE_API_BASE_URL (for example http://localhost:8000) in frontend/.env and restart Vite."
         />
       )}
 
       {apiConfigured && backendHealthError && (
         <StatusBanner
           variant="error"
-          title="Backend Connectivity Failure"
+          title={backendHealthErrorTitle || "Backend Offline"}
           description={backendHealthError}
+        />
+      )}
+
+      {backendHealth && backendHealth.warnings.length === 0 && (
+        <StatusBanner
+          variant="success"
+          title="Backend Online"
+          description="Successfully connected to the AIdeo backend."
         />
       )}
 
       {backendHealth && backendHealth.warnings.length > 0 && (
         <StatusBanner
           variant="info"
-          title="Backend Configuration Warnings"
+          title="Backend Online — Service Warnings"
           description={backendHealth.warnings.join(" ")}
         />
       )}

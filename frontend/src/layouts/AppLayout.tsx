@@ -15,8 +15,11 @@ import {
   X,
 } from "lucide-react";
 import { ErrorBoundary } from "@/components/common/ErrorBoundary";
-import { fetchBackendHealth, fetchLimitsConfig } from "@/services/healthService";
-import { extractApiErrorMessage } from "@/services/apiClient";
+import {
+  diagnoseBackendConnectionError,
+  fetchBackendHealth,
+  fetchLimitsConfig,
+} from "@/services/healthService";
 import { useAppStore } from "@/store/useAppStore";
 import { cn } from "@/utils/cn";
 
@@ -80,9 +83,10 @@ export function AppLayout() {
         fetchLimitsConfig(),
       ]);
       if (healthRes.status === "fulfilled") {
-        setBackendHealth(healthRes.value, null);
+        setBackendHealth(healthRes.value, null, null);
       } else {
-        setBackendHealth(null, extractApiErrorMessage(healthRes.reason));
+        const diag = await diagnoseBackendConnectionError(healthRes.reason);
+        setBackendHealth(null, diag.message, diag.title);
       }
       if (limitsRes.status === "fulfilled") {
         setLimitsConfig(limitsRes.value);
@@ -103,9 +107,12 @@ export function AppLayout() {
         ]);
         if (!active) return;
         if (healthRes.status === "fulfilled") {
-          setBackendHealth(healthRes.value, null);
+          setBackendHealth(healthRes.value, null, null);
         } else {
-          setBackendHealth(null, extractApiErrorMessage(healthRes.reason));
+          const diag = await diagnoseBackendConnectionError(healthRes.reason);
+          if (active) {
+            setBackendHealth(null, diag.message, diag.title);
+          }
         }
         if (limitsRes.status === "fulfilled") {
           setLimitsConfig(limitsRes.value);
