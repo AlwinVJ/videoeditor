@@ -180,7 +180,7 @@ npm install
 npm run dev
 ```
 
-The Vite development server starts on `http://localhost:5173`. Set `VITE_API_BASE_URL=http://localhost:8000` in `frontend/.env`.
+The Vite development server starts on `http://localhost:5173`. Set `VITE_API_BASE_URL=http://localhost:8000` in `frontend/.env`. If you create or edit `frontend/.env` while Vite is already running, restart `npm run dev` so Vite injects the updated `VITE_*` variables.
 
 ---
 
@@ -197,7 +197,9 @@ cp .env.example .env
 uvicorn main:app --reload --host 0.0.0.0 --port 8000
 ```
 
-Interactive OpenAPI / Swagger documentation is available at `http://localhost:8000/docs`.
+- **Backblaze B2 Key Format:** Set `B2_ACCESS_KEY_ID` to your Backblaze **Application Key `keyID`** (12-char Master keyID or 25-char `004...`/`005...` Scoped keyID) — not the 24-char **Bucket ID** — and `B2_SECRET_ACCESS_KEY` to its `applicationKey`.
+- Both `localhost:5173` and `127.0.0.1:5173` are allowed automatically in non-production CORS when `FRONTEND_ORIGIN=http://localhost:5173`.
+- Interactive OpenAPI / Swagger documentation is available at `http://localhost:8000/docs`.
 
 ---
 
