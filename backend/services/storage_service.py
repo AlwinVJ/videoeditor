@@ -592,6 +592,12 @@ class B2StorageService:
             normalized_parts.append({"PartNumber": part_num, "ETag": etag})
 
         normalized_parts.sort(key=lambda p: p["PartNumber"])
+        expected_part_numbers = list(range(1, len(normalized_parts) + 1))
+        actual_part_numbers = [p["PartNumber"] for p in normalized_parts]
+        if actual_part_numbers != expected_part_numbers:
+            raise StorageValidationError(
+                f"Multipart upload parts must be contiguous from 1 to {len(normalized_parts)}."
+            )
         try:
             resp = self.client.complete_multipart_upload(
                 Bucket=self.bucket_name,
