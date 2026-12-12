@@ -1,3 +1,4 @@
+import hashlib
 import logging
 from pathlib import Path
 import re
@@ -8,7 +9,7 @@ import boto3
 from botocore.config import Config
 from botocore.exceptions import BotoCoreError, ClientError
 
-from config.settings import Settings
+from config.settings import Settings, get_settings
 
 logger = logging.getLogger("aideo.storage")
 
@@ -33,34 +34,198 @@ class B2StorageService:
     Uses a private bucket with prefix isolation and short-lived presigned URLs.
     """
 
-    def __init__(self, settings: Settings, s3_client: Optional[Any] = None):
-        self.settings = settings
+    def __init__(self, settings: Optional[Settings] = None, s3_client: Optional[Any] = None):
+        self._explicit_settings = settings
+        self._injected_s3_client = s3_client
         self._client = s3_client
+        self._client_fingerprint: Optional[str] = None
+
+    @property
+    def settings(self) -> Settings:
+        return self._explicit_settings if self._explicit_settings is not None else get_settings()
+
+    def _compute_fingerprint(self, cfg: Settings) -> str:
+        raw = "|".join(
+            [
+                cfg.B2_ENDPOINT_URL or "",
+                cfg.B2_REGION or "",
+                cfg.B2_BUCKET_NAME or "",
+                cfg.B2_ACCESS_KEY_ID or "",
+                cfg.B2_SECRET_ACCESS_KEY or "",
+            ]
+        )
+        return hashlib.sha256(raw.encode("utf-8")).hexdigest()
 
     @property
     def client(self) -> Any:
-        if self._client is not None:
-            return self._client
+        if self._injected_s3_client is not None:
+            return self._injected_s3_client
 
-        missing = self.settings.missing_b2_fields()
+        cfg = self.settings
+        missing = cfg.missing_b2_fields()
         if missing:
+            self._client = None
+            self._client_fingerprint = None
             raise StorageConfigurationError(
                 "Backblaze B2 storage is not configured. Missing environment variables: "
                 + ", ".join(missing)
             )
 
-        self._client = boto3.client(
-            "s3",
-            endpoint_url=self.settings.B2_ENDPOINT_URL,
-            region_name=self.settings.B2_REGION,
-            aws_access_key_id=self.settings.B2_ACCESS_KEY_ID,
-            aws_secret_access_key=self.settings.B2_SECRET_ACCESS_KEY,
-            config=Config(
-                signature_version="s3v4",
-                retries={"max_attempts": 3, "mode": "standard"},
-            ),
-        )
+        fingerprint = self._compute_fingerprint(cfg)
+        if self._client is None or self._client_fingerprint != fingerprint:
+            self._client = boto3.client(
+                "s3",
+                endpoint_url=cfg.B2_ENDPOINT_URL,
+                region_name=cfg.B2_REGION,
+                aws_access_key_id=cfg.B2_ACCESS_KEY_ID,
+                aws_secret_access_key=cfg.B2_SECRET_ACCESS_KEY,
+                config=Config(
+                    signature_version="s3v4",
+                    connect_timeout=4,
+                    read_timeout=6,
+                    retries={"max_attempts": 2, "mode": "standard"},
+                ),
+            )
+            self._client_fingerprint = fingerprint
         return self._client
+
+    def diagnose_connectivity(
+        self,
+        live_check: bool = True,
+        settings_override: Optional[Settings] = None,
+    ) -> Dict[str, Any]:
+        """
+        Inspect Backblaze B2 configuration and optionally verify authentication
+        and bucket accessibility without leaking credentials or presigned URLs.
+        """
+        cfg = settings_override if settings_override is not None else self.settings
+        missing = cfg.missing_b2_fields()
+        if missing:
+            return {
+                "service": "backblaze_b2",
+                "status": "not_configured",
+                "configured": False,
+                "connected": False,
+                "available": False,
+                "message": "Backblaze B2 storage is not configured. Missing environment variables: "
+                + ", ".join(missing),
+                "details": {"missing_fields": missing},
+            }
+
+        if not live_check:
+            return {
+                "service": "backblaze_b2",
+                "status": "configured",
+                "configured": True,
+                "connected": False,
+                "available": True,
+                "message": "Backblaze B2 environment variables are configured (live connectivity not probed).",
+                "details": {"bucket": cfg.B2_BUCKET_NAME, "region": cfg.B2_REGION},
+            }
+
+        try:
+            s3 = self.client
+            s3.head_bucket(Bucket=cfg.B2_BUCKET_NAME)
+            return {
+                "service": "backblaze_b2",
+                "status": "connected",
+                "configured": True,
+                "connected": True,
+                "available": True,
+                "message": "Backblaze B2 credentials authenticated and bucket is accessible.",
+                "details": {"bucket": cfg.B2_BUCKET_NAME, "region": cfg.B2_REGION},
+            }
+        except StorageConfigurationError as exc:
+            return {
+                "service": "backblaze_b2",
+                "status": "not_configured",
+                "configured": False,
+                "connected": False,
+                "available": False,
+                "message": str(exc),
+                "details": {"missing_fields": cfg.missing_b2_fields()},
+            }
+        except ClientError as exc:
+            err_info = exc.response.get("Error", {}) if isinstance(exc.response, dict) else {}
+            code = str(err_info.get("Code", "ClientError"))
+            msg_lower = str(err_info.get("Message", "")).lower()
+
+            # S3 HeadBucket omits descriptive XML error codes on 403/404; probe list_objects_v2(MaxKeys=1)
+            if code in {"403", "404", "Forbidden", "AccessDenied"} and hasattr(self.client, "list_objects_v2"):
+                try:
+                    self.client.list_objects_v2(Bucket=cfg.B2_BUCKET_NAME, MaxKeys=1)
+                except ClientError as probe_exc:
+                    p_info = (
+                        probe_exc.response.get("Error", {})
+                        if isinstance(probe_exc.response, dict)
+                        else {}
+                    )
+                    probe_code = str(p_info.get("Code", ""))
+                    if probe_code:
+                        code = probe_code
+                        msg_lower = str(p_info.get("Message", "")).lower()
+                except Exception:
+                    pass
+
+            if code in {"InvalidAccessKeyId", "SignatureDoesNotMatch", "ExpiredToken", "AuthFailure"} or (
+                "malformed access key" in msg_lower or "signature" in msg_lower
+            ):
+                return {
+                    "service": "backblaze_b2",
+                    "status": "authentication_failed",
+                    "configured": True,
+                    "connected": False,
+                    "available": False,
+                    "message": (
+                        "Backblaze B2 credentials were detected, but authentication failed "
+                        f"({code}). Verify B2_ACCESS_KEY_ID and B2_SECRET_ACCESS_KEY."
+                    ),
+                    "details": {"error_code": code, "bucket": cfg.B2_BUCKET_NAME, "region": cfg.B2_REGION},
+                }
+
+            if code in {"NoSuchBucket", "404", "NotFound", "AccessDenied", "403", "Forbidden"}:
+                return {
+                    "service": "backblaze_b2",
+                    "status": "bucket_inaccessible",
+                    "configured": True,
+                    "connected": False,
+                    "available": False,
+                    "message": (
+                        f"Backblaze B2 credentials were accepted or bucket access was denied ({code}). "
+                        "Verify B2_BUCKET_NAME, endpoint region, and application key bucket permissions."
+                    ),
+                    "details": {"error_code": code, "bucket": cfg.B2_BUCKET_NAME, "region": cfg.B2_REGION},
+                }
+
+            return {
+                "service": "backblaze_b2",
+                "status": "unavailable",
+                "configured": True,
+                "connected": False,
+                "available": False,
+                "message": f"Backblaze B2 bucket check failed ({code}).",
+                "details": {"error_code": code},
+            }
+        except BotoCoreError as exc:
+            return {
+                "service": "backblaze_b2",
+                "status": "unavailable",
+                "configured": True,
+                "connected": False,
+                "available": False,
+                "message": f"Backblaze B2 network/client error ({type(exc).__name__}). Verify B2_ENDPOINT_URL.",
+                "details": {"error_type": type(exc).__name__},
+            }
+        except Exception as exc:
+            return {
+                "service": "backblaze_b2",
+                "status": "unavailable",
+                "configured": True,
+                "connected": False,
+                "available": False,
+                "message": f"Backblaze B2 connectivity check failed ({type(exc).__name__}).",
+                "details": {"error_type": type(exc).__name__},
+            }
 
     @property
     def bucket_name(self) -> str:

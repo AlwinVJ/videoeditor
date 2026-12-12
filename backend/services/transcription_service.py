@@ -2,7 +2,7 @@ import logging
 from pathlib import Path
 from typing import Any, Dict, List, Optional
 
-from config.settings import Settings
+from config.settings import Settings, get_settings
 from core.keywords import generate_keywords_from_transcript
 from core.pipeline import compose_broll_video
 from core.stock import (
@@ -32,15 +32,23 @@ class TranscriptionAndBrollService:
 
     def __init__(
         self,
-        settings: Settings,
-        storage: B2StorageService,
-        video_service: VideoService,
-        processing_service: ProcessingService,
+        settings: Optional[Settings] = None,
+        storage: Optional[B2StorageService] = None,
+        video_service: Optional[VideoService] = None,
+        processing_service: Optional[ProcessingService] = None,
     ):
-        self.settings = settings
-        self.storage = storage
-        self.video_service = video_service
-        self.processing_service = processing_service
+        self._explicit_settings = settings
+        self.storage = storage or B2StorageService(settings=settings)
+        self.video_service = video_service or VideoService(settings=settings, storage=self.storage)
+        self.processing_service = processing_service or ProcessingService(
+            settings=settings,
+            storage=self.storage,
+            video_service=self.video_service,
+        )
+
+    @property
+    def settings(self) -> Settings:
+        return self._explicit_settings if self._explicit_settings is not None else get_settings()
 
     def start_transcription_job(self, video_id: str) -> JobRecord:
         source_record = self.video_service.get_record(video_id)

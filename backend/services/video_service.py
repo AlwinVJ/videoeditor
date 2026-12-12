@@ -6,7 +6,7 @@ import re
 from threading import Lock
 from typing import Any, Dict, List, Optional
 
-from config.settings import Settings
+from config.settings import Settings, get_settings
 from core.video_io import get_video_metadata
 from schemas.uploads import (
     ALLOWED_IMAGE_CONTENT_TYPES,
@@ -89,11 +89,15 @@ class VideoRecord:
 class VideoService:
     """Coordinates video validation, upload verification, metadata lookup, and presigned URLs."""
 
-    def __init__(self, settings: Settings, storage: B2StorageService):
-        self.settings = settings
-        self.storage = storage
+    def __init__(self, settings: Optional[Settings] = None, storage: Optional[B2StorageService] = None):
+        self._explicit_settings = settings
+        self.storage = storage or B2StorageService(settings=settings)
         self._records: Dict[str, VideoRecord] = {}
         self._lock = Lock()
+
+    @property
+    def settings(self) -> Settings:
+        return self._explicit_settings if self._explicit_settings is not None else get_settings()
 
     def validate_upload_params(
         self,

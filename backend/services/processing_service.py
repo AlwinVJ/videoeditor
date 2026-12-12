@@ -10,7 +10,7 @@ import uuid
 
 import cv2
 
-from config.settings import Settings
+from config.settings import Settings, get_settings
 from core.utils import get_job_dir
 from core.video_io import get_video_metadata, process_video
 from schemas.processing import BLUR_STRENGTH_MAP, BlurLevel, EffectType, JobStatus
@@ -46,20 +46,25 @@ class ProcessingService:
 
     def __init__(
         self,
-        settings: Settings,
-        storage: B2StorageService,
-        video_service: VideoService,
+        settings: Optional[Settings] = None,
+        storage: Optional[B2StorageService] = None,
+        video_service: Optional[VideoService] = None,
     ):
-        self.settings = settings
-        self.storage = storage
-        self.video_service = video_service
+        self._explicit_settings = settings
+        self.storage = storage or B2StorageService(settings=settings)
+        self.video_service = video_service or VideoService(settings=settings, storage=self.storage)
         self._jobs: Dict[str, JobRecord] = {}
         self._lock = Lock()
-        self._concurrency_semaphore = Semaphore(settings.MAX_CONCURRENT_JOBS)
+        max_jobs = self.settings.MAX_CONCURRENT_JOBS
+        self._concurrency_semaphore = Semaphore(max_jobs)
         self._executor = ThreadPoolExecutor(
-            max_workers=settings.MAX_CONCURRENT_JOBS,
+            max_workers=max_jobs,
             thread_name_prefix="aideo-worker",
         )
+
+    @property
+    def settings(self) -> Settings:
+        return self._explicit_settings if self._explicit_settings is not None else get_settings()
 
     def create_job(self, job_type: str, video_id: Optional[str], message: str) -> JobRecord:
         job_id = f"job_{uuid.uuid4().hex[:14]}"
