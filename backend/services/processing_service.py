@@ -78,6 +78,7 @@ class ProcessingService:
         )
         with self._lock:
             self._jobs[job_id] = rec
+        logger.info("Processing job created job_id=%s type=%s video_id=%s", job_id, job_type, video_id)
         return rec
 
     def update_job(

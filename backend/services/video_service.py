@@ -1,10 +1,13 @@
 from dataclasses import dataclass, field
 from datetime import datetime, timezone
+import logging
 import math
 from pathlib import Path
 import re
 from threading import Lock
 from typing import Any, Dict, List, Optional
+
+logger = logging.getLogger("aideo.video")
 
 from config.settings import Settings, get_settings
 from core.video_io import get_video_metadata
@@ -251,6 +254,14 @@ class VideoService:
             object_key=object_key,
             content_type=content_type,
         )
+        logger.info(
+            "Created multipart upload session upload_id=%s video_id=%s key=%s size_bytes=%s total_parts=%s",
+            upload_id,
+            video_id,
+            object_key,
+            size_bytes,
+            total_parts,
+        )
         return {
             "upload_id": upload_id,
             "video_id": video_id,
@@ -297,7 +308,7 @@ class VideoService:
             b2_upload_id=b2_upload_id,
             parts=parts,
         )
-        return self.confirm_upload(
+        record = self.confirm_upload(
             video_id=video_id,
             object_key=object_key,
             filename=filename,
@@ -305,12 +316,30 @@ class VideoService:
             size_bytes=size_bytes,
             asset_kind=asset_kind,
         )
+        if record.size_bytes != size_bytes:
+            raise StorageValidationError(
+                f"Completed object size ({record.size_bytes} bytes) does not match expected upload size ({size_bytes} bytes)."
+            )
+        logger.info(
+            "Verified completed multipart upload video_id=%s key=%s size_bytes=%s parts=%s",
+            video_id,
+            object_key,
+            record.size_bytes,
+            len(parts),
+        )
+        return record
 
     def abort_multipart_upload(self, object_key: str, b2_upload_id: str) -> bool:
-        return self.storage.abort_multipart_upload(
+        aborted = self.storage.abort_multipart_upload(
             object_key=object_key,
             b2_upload_id=b2_upload_id,
         )
+        logger.warning(
+            "Processed multipart abort request key=%s aborted=%s",
+            object_key,
+            aborted,
+        )
+        return aborted
 
     def save_record(self, record: VideoRecord) -> None:
         with self._lock:
