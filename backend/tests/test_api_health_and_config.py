@@ -121,3 +121,107 @@ def test_core_config_env_lookup_and_masking(monkeypatch):
     assert masked.startswith("gsk_")
     assert masked.endswith("cdef")
     assert "1234567890ab" not in masked
+
+
+def test_env_precedence_placeholders_and_dynamic_reload(tmp_path, monkeypatch):
+    import config.settings as settings_mod
+
+    root_env = tmp_path / "root.env"
+    backend_env = tmp_path / "backend.env"
+    root_env.write_text(
+        "B2_BUCKET_NAME=root-bucket\nGROQ_API_KEY=gsk_from_root\n",
+        encoding="utf-8",
+    )
+    # Initial state: backend/.env missing
+    monkeypatch.setattr(settings_mod, "ROOT_DIR", tmp_path)
+    monkeypatch.setattr(settings_mod, "BACKEND_DIR", tmp_path / "backend_sub")
+    (tmp_path / "backend_sub").mkdir()
+    backend_env = tmp_path / "backend_sub" / ".env"
+
+    monkeypatch.setattr(
+        settings_mod,
+        "_resolve_env_files",
+        lambda: (str(root_env), str(backend_env)),
+    )
+    settings_mod.clear_settings_cache()
+    monkeypatch.delenv("B2_BUCKET_NAME", raising=False)
+    monkeypatch.delenv("B2_ENDPOINT_URL", raising=False)
+    monkeypatch.delenv("B2_REGION", raising=False)
+    monkeypatch.delenv("B2_ACCESS_KEY_ID", raising=False)
+    monkeypatch.delenv("B2_SECRET_ACCESS_KEY", raising=False)
+
+    s1 = settings_mod.get_settings()
+    assert s1.B2_BUCKET_NAME == "root-bucket"
+    assert s1.is_b2_configured is False
+
+    # Create backend/.env AFTER startup with all 5 B2 vars + placeholder Groq key
+    backend_env.write_text(
+        "B2_ENDPOINT_URL=https://s3.us-west-004.backblazeb2.com\n"
+        "B2_REGION=us-west-004\n"
+        "B2_BUCKET_NAME=backend-bucket\n"
+        "B2_ACCESS_KEY_ID=004abc1234567890123456789\n"
+        "B2_SECRET_ACCESS_KEY=K004secretkeyvalue1234567890\n"
+        "GROQ_API_KEY=your_groq_api_key_here\n",
+        encoding="utf-8",
+    )
+    s2 = settings_mod.get_settings()
+    assert s2.is_b2_configured is True
+    assert s2.missing_b2_fields() == []
+    # backend/.env overrides root.env
+    assert s2.B2_BUCKET_NAME == "backend-bucket"
+    # Template placeholder normalized to None cleanly
+    assert s2.GROQ_API_KEY is None
+    assert s2.is_groq_configured is False
+
+    # OS env var overrides backend/.env
+    monkeypatch.setenv("B2_BUCKET_NAME", "os-env-bucket")
+    s3 = settings_mod.get_settings(force_reload=True)
+    assert s3.B2_BUCKET_NAME == "os-env-bucket"
+    settings_mod.clear_settings_cache()
+
+
+def test_b2_diagnostic_states_distinguished(test_context):
+    from botocore.exceptions import EndpointConnectionError
+    from services.storage_service import B2StorageService
+
+    settings = test_context["settings"]
+    s3 = test_context["storage"].client
+    svc = B2StorageService(settings=settings, s3_client=s3)
+
+    # Configured without live probe
+    cfg_only = svc.diagnose_connectivity(live_check=False)
+    assert cfg_only["status"] == "configured"
+    assert cfg_only["configured"] is True
+    assert cfg_only["connected"] is False
+
+    # Authentication failed (HeadBucket returns 403 -> list_objects_v2 returns InvalidAccessKeyId)
+    s3.head_bucket.side_effect = ClientError(
+        {"Error": {"Code": "403", "Message": "Forbidden"}},
+        "HeadBucket",
+    )
+    s3.list_objects_v2.side_effect = ClientError(
+        {"Error": {"Code": "InvalidAccessKeyId", "Message": "Malformed Access Key Id"}},
+        "ListObjectsV2",
+    )
+    auth_fail = svc.diagnose_connectivity(live_check=True)
+    assert auth_fail["status"] == "authentication_failed"
+    assert auth_fail["configured"] is True
+    assert auth_fail["connected"] is False
+    assert "test_secret_key" not in str(auth_fail)
+
+    # Bucket inaccessible (NoSuchBucket)
+    s3.list_objects_v2.side_effect = ClientError(
+        {"Error": {"Code": "NoSuchBucket", "Message": "The specified bucket does not exist"}},
+        "ListObjectsV2",
+    )
+    bucket_fail = svc.diagnose_connectivity(live_check=True)
+    assert bucket_fail["status"] == "bucket_inaccessible"
+    assert bucket_fail["configured"] is True
+    assert bucket_fail["connected"] is False
+
+    # Network unavailable
+    s3.head_bucket.side_effect = EndpointConnectionError(endpoint_url="https://s3.us-west-004.backblazeb2.com")
+    net_fail = svc.diagnose_connectivity(live_check=True)
+    assert net_fail["status"] == "unavailable"
+    assert net_fail["configured"] is True
+    assert net_fail["connected"] is False

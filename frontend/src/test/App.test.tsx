@@ -519,4 +519,42 @@ describe("AIdeo Frontend Application", () => {
     fireEvent.click(screen.getByText("Reset Client Workspace State"));
     expect(screen.getByText(/Cloud objects in Backblaze B2 remain untouched/i)).toBeInTheDocument();
   });
+
+  it("distinguishes authentication_failed and bucket_inaccessible B2 diagnostics in Settings", async () => {
+    vi.mocked(healthService.fetchBackendHealth).mockResolvedValueOnce({
+      status: "ok",
+      app_name: "AIdeo API",
+      environment: "development",
+      checked_at: "2026-12-12T06:30:00Z",
+      services: {
+        storage_configured: true,
+        groq_configured: true,
+        pixabay_configured: true,
+        ffmpeg_available: true,
+      },
+      service_details: {
+        storage: {
+          status: "authentication_failed",
+          configured: true,
+          connected: false,
+          available: false,
+          message:
+            "Backblaze B2 credentials were detected, but authentication failed (InvalidAccessKeyId).",
+        },
+        groq: { status: "configured", configured: true, available: true, message: "Configured." },
+        pixabay: { status: "configured", configured: true, available: true, message: "Configured." },
+        ffmpeg: { status: "connected", configured: true, available: true, message: "Ready." },
+      },
+      limits: MOCK_LIMITS,
+      warnings: [],
+    });
+
+    renderWithRouter("/settings");
+
+    await waitFor(() => {
+      expect(screen.getByText("Auth Failed")).toBeInTheDocument();
+      expect(screen.getByText("Env Configured")).toBeInTheDocument();
+      expect(screen.getByText(/InvalidAccessKeyId/)).toBeInTheDocument();
+    });
+  });
 });
