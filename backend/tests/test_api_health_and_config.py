@@ -8,6 +8,15 @@ from config.settings import Settings
 from core.config import get_secret, mask_secret
 
 
+def test_health_ping_endpoint_fast_liveness(test_context):
+    client = test_context["client"]
+    resp = client.get("/api/health/ping")
+    assert resp.status_code == 200
+    body = resp.json()
+    assert body["status"] == "ok"
+    assert body["service"] == "AIdeo API"
+
+
 def test_health_endpoint(test_context):
     client = test_context["client"]
     resp = client.get("/api/health")

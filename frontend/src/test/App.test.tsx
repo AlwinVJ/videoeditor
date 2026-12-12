@@ -11,7 +11,7 @@ import { SettingsPage } from "@/pages/SettingsPage";
 import { ErrorBoundary } from "@/components/common/ErrorBoundary";
 import { NotFoundPage } from "@/pages/NotFoundPage";
 import axios from "axios";
-import { apiClient } from "@/services/apiClient";
+import { apiClient, classifyApiConnectionError } from "@/services/apiClient";
 import { isValidHealthResponse } from "@/services/healthService";
 import { UploadCancelledError, uploadAssetToB2 } from "@/services/uploadService";
 import { useAppStore } from "@/store/useAppStore";
@@ -556,5 +556,27 @@ describe("AIdeo Frontend Application", () => {
       expect(screen.getByText("Env Configured")).toBeInTheDocument();
       expect(screen.getByText(/InvalidAccessKeyId/)).toBeInTheDocument();
     });
+  });
+
+  it("distinguishes connection_refused, cors_error, and configuration_error in connectivity diagnostics", async () => {
+    const missingUrl = await classifyApiConnectionError(new Error("fail"), "");
+    expect(missingUrl.category).toBe("configuration_error");
+    expect(missingUrl.title).toBe("Configuration Error");
+
+    const networkErr = new axios.AxiosError("Network Error", "ERR_NETWORK");
+    const fetchMock = vi.spyOn(globalThis, "fetch");
+
+    // Server unreachable -> Backend Offline (connection refused)
+    fetchMock.mockRejectedValueOnce(new TypeError("Failed to fetch"));
+    const refused = await classifyApiConnectionError(networkErr, "http://localhost:8000");
+    expect(refused.category).toBe("connection_refused");
+    expect(refused.title).toBe("Backend Offline");
+    expect(refused.message).not.toMatch(/CORS/i);
+
+    // Server responds to no-cors probe -> CORS Policy Blocked
+    fetchMock.mockResolvedValueOnce({} as Response);
+    const corsBlocked = await classifyApiConnectionError(networkErr, "http://localhost:8000");
+    expect(corsBlocked.category).toBe("cors_error");
+    expect(corsBlocked.title).toBe("CORS Policy Blocked");
   });
 });
