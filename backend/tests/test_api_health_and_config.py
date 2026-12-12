@@ -207,6 +207,7 @@ def test_b2_diagnostic_states_distinguished(test_context):
     assert auth_fail["status"] == "authentication_failed"
     assert auth_fail["configured"] is True
     assert auth_fail["connected"] is False
+    assert auth_fail["details"]["operation"] == "ListObjectsV2"
     assert "test_secret_key" not in str(auth_fail)
 
     # Bucket inaccessible (NoSuchBucket)
@@ -225,3 +226,42 @@ def test_b2_diagnostic_states_distinguished(test_context):
     assert net_fail["status"] == "unavailable"
     assert net_fail["configured"] is True
     assert net_fail["connected"] is False
+
+
+def test_quoted_credentials_preserved_and_dev_cors_symmetry(tmp_path):
+    env_file = tmp_path / ".env"
+    env_file.write_text(
+        'B2_ENDPOINT_URL="https://s3.us-west-004.backblazeb2.com"\n'
+        "B2_REGION='us-west-004'\n"
+        'B2_BUCKET_NAME="AIdeo-bucket"\n'
+        'B2_ACCESS_KEY_ID="004abc1234567890123456789"\n'
+        "B2_SECRET_ACCESS_KEY='K004+secret/value=with==specials'\n"
+        'FRONTEND_ORIGIN="http://localhost:5173"\n',
+        encoding="utf-8",
+    )
+    s = Settings(_env_file=str(env_file), APP_ENV="development")
+    assert s.B2_ACCESS_KEY_ID == "004abc1234567890123456789"
+    assert s.B2_SECRET_ACCESS_KEY == "K004+secret/value=with==specials"
+    assert "http://localhost:5173" in s.cors_origins
+    assert "http://127.0.0.1:5173" in s.cors_origins
+
+    prod = Settings(_env_file=None, APP_ENV="production", FRONTEND_ORIGIN="https://aideo.vercel.app")
+    assert prod.cors_origins == ["https://aideo.vercel.app"]
+
+
+def test_groq_authentication_failure_reported_distinctly():
+    from api.routes.health import _check_groq
+    from unittest.mock import patch
+
+    s = Settings(_env_file=None, APP_ENV="development", GROQ_API_KEY="gsk_invalid_test_key")
+
+    class AuthenticationError(Exception):
+        pass
+
+    with patch("groq.Groq") as mock_groq:
+        mock_groq.return_value.models.list.side_effect = AuthenticationError("Error code: 401 - Invalid API Key")
+        diag = _check_groq(s, probe=True)
+        assert diag.status == "authentication_failed"
+        assert diag.configured is True
+        assert diag.connected is False
+        assert "gsk_invalid_test_key" not in diag.message
