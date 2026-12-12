@@ -246,6 +246,19 @@ def build_resource_limits(settings: Settings) -> ResourceLimits:
     )
 
 
+@router.get(
+    "/health/ping",
+    summary="Lightweight backend liveness ping without external service checks",
+)
+def health_ping(settings: Settings = Depends(get_app_settings)) -> Dict[str, Any]:
+    return {
+        "status": "ok",
+        "service": settings.APP_NAME,
+        "environment": settings.APP_ENV,
+        "checked_at": _utc_now_iso(),
+    }
+
+
 @router.get("/health", response_model=HealthResponse, summary="Backend and integration health check")
 def health_check(
     probe: bool = Query(
