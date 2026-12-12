@@ -262,17 +262,17 @@ export function SettingsPage() {
                   key={key}
                   className="space-y-1 rounded-xl border border-[#222436] bg-[#0E0F17] px-3.5 py-2.5"
                 >
-                  <div className="flex items-center justify-between gap-2">
-                    <div className="flex items-center gap-2 text-xs font-medium text-[#E5E7EB]">
-                      <Icon className="h-3.5 w-3.5 text-[#8D91A5]" />
-                      <span>{label}</span>
+                  <div className="flex flex-wrap items-center justify-between gap-2">
+                    <div className="flex min-w-0 items-center gap-2 text-xs font-medium text-[#E5E7EB]">
+                      <Icon className="h-3.5 w-3.5 shrink-0 text-[#8D91A5]" />
+                      <span className="whitespace-nowrap">{label}</span>
                       {diag?.version && (
-                        <span className="rounded bg-[#181A27] px-1.5 py-0.5 font-mono text-[10px] text-[#9B82FF]">
-                          {diag.version}
+                        <span className="truncate rounded bg-[#181A27] px-1.5 py-0.5 font-mono text-[10px] text-[#9B82FF]">
+                          {diag.version.split("-")[0]}
                         </span>
                       )}
                     </div>
-                    <div className="flex items-center gap-1.5">
+                    <div className="flex shrink-0 items-center gap-1.5">
                       {diag?.configured &&
                         diag.status !== "connected" &&
                         diag.status !== "configured" && (
