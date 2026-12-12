@@ -42,11 +42,20 @@ export class UploadCancelledError extends Error {
 }
 
 class MissingEtagCorsError extends Error {
-  constructor(partNumber: number) {
+  status: number;
+  constructor(partNumber: number, status = 200) {
     super(
-      `Missing ETag header for uploaded part ${partNumber}. Ensure Backblaze B2 bucket CORS exposes 'ETag' in exposeHeaders.`
+      `Part ${partNumber} uploaded (HTTP ${status}), but browser JavaScript could not read the ETag header. Ensure Backblaze B2 bucket CORS exposes 'ETag' in exposeHeaders.`
     );
     this.name = "MissingEtagCorsError";
+    this.status = status;
+  }
+}
+
+class PermanentStorageUploadError extends Error {
+  constructor(message: string) {
+    super(message);
+    this.name = "PermanentStorageUploadError";
   }
 }
 
@@ -90,32 +99,84 @@ function extractS3XmlField(raw: unknown, tag: string): string | null {
   return match ? match[1].trim() : null;
 }
 
-export function extractStorageUploadErrorMessage(error: unknown, partNumber?: number): string {
+export function extractStorageUploadErrorMessage(
+  error: unknown,
+  partNumber?: number
+): { message: string; retryable: boolean; category: string; status?: number } {
   if (error instanceof MissingEtagCorsError) {
-    return error.message;
+    return {
+      message: error.message,
+      retryable: false,
+      category: "etag_unavailable",
+      status: error.status,
+    };
+  }
+  if (error instanceof PermanentStorageUploadError) {
+    return {
+      message: error.message,
+      retryable: false,
+      category: "b2_permanent_error",
+    };
   }
   const partPrefix = partNumber ? `Part ${partNumber} upload` : "Direct upload";
 
   if (axios.isAxiosError(error)) {
+    if (error.code === "ECONNABORTED") {
+      return {
+        message: `${partPrefix} timed out while transferring to Backblaze B2.`,
+        retryable: true,
+        category: "timeout",
+      };
+    }
     if (!error.response) {
-      return `${partPrefix} to Backblaze B2 failed (blocked by B2 bucket CORS or network interruption). Verify Backblaze B2 bucket CORS allows 's3_put' from this origin and exposes 'ETag'.`;
+      return {
+        message: `${partPrefix} (PUT) failed before receiving an HTTP response — caused by Backblaze B2 CORS preflight rejection (missing 's3_put' rule on bucket) or a dropped network connection.`,
+        retryable: true,
+        category: "cors_or_network",
+      };
     }
     const status = error.response.status;
     const code = extractS3XmlField(error.response.data, "Code");
     const msg = extractS3XmlField(error.response.data, "Message");
-    if (code && msg) {
-      return `${partPrefix} rejected by Backblaze B2 (${code}, HTTP ${status}): ${msg}`;
+    const isExpired =
+      status === 403 &&
+      (code === "ExpiredToken" || (msg ? msg.toLowerCase().includes("expired") : false));
+    if (isExpired) {
+      return {
+        message: `${partPrefix} presigned URL expired (HTTP 403). Requesting a fresh URL to retry...`,
+        retryable: true,
+        category: "presigned_url_expired",
+        status,
+      };
     }
-    if (code) {
-      return `${partPrefix} rejected by Backblaze B2 (${code}, HTTP ${status}).`;
+    if (status === 401 || status === 403) {
+      return {
+        message: `${partPrefix} authorization error from Backblaze B2 (${code || "AccessDenied"}, HTTP ${status}).${msg ? ` ${msg}` : ""}`,
+        retryable: false,
+        category: "b2_authorization_error",
+        status,
+      };
     }
-    return `${partPrefix} to Backblaze B2 failed with HTTP ${status}.`;
+    if (status === 400) {
+      return {
+        message: `${partPrefix} rejected by Backblaze B2 (${code || "BadRequest"}, HTTP 400).${msg ? ` ${msg}` : ""}`,
+        retryable: false,
+        category: "b2_invalid_request",
+        status,
+      };
+    }
+    return {
+      message: `${partPrefix} to Backblaze B2 failed (${code || `HTTP ${status}`}). Retrying...`,
+      retryable: status === 429 || status >= 500,
+      category: status === 429 ? "throttled" : "b2_server_error",
+      status,
+    };
   }
 
   if (error instanceof Error && error.message) {
-    return error.message;
+    return { message: error.message, retryable: true, category: "unknown" };
   }
-  return `${partPrefix} to Backblaze B2 failed.`;
+  return { message: `${partPrefix} to Backblaze B2 failed.`, retryable: true, category: "unknown" };
 }
 
 function sleepWithAbort(ms: number, signal?: AbortSignal): Promise<void> {
@@ -204,7 +265,7 @@ async function uploadSinglePut(
       });
     } catch (err) {
       if (isCanceledError(err, signal)) throw new UploadCancelledError();
-      throw new Error(extractStorageUploadErrorMessage(err));
+      throw new Error(extractStorageUploadErrorMessage(err).message);
     }
 
     onStateChange?.({
@@ -310,11 +371,9 @@ async function uploadPartWithRetry(
     }
 
     try {
+      // Send only signed headers (upload_part signs 'host'; avoid extra arbitrary headers)
       const response = await axios.put(partPresign.upload_url, chunk, {
         signal,
-        headers: {
-          "Content-Type": "application/octet-stream",
-        },
         onUploadProgress: (evt) => {
           onPartProgress(partNumber, Math.min(chunk.size, evt.loaded || 0));
         },
@@ -327,7 +386,7 @@ async function uploadPartWithRetry(
       const etag = String(rawEtag).trim();
       if (!etag) {
         // Missing ETag is a deterministic B2 bucket CORS ExposeHeaders configuration issue
-        throw new MissingEtagCorsError(partNumber);
+        throw new MissingEtagCorsError(partNumber, response.status || 200);
       }
 
       return { part_number: partNumber, etag };
@@ -335,14 +394,28 @@ async function uploadPartWithRetry(
       if (isCanceledError(err, signal)) {
         throw new UploadCancelledError();
       }
-      if (err instanceof MissingEtagCorsError) {
-        throw err;
-      }
-      lastErrorMessage = extractStorageUploadErrorMessage(err, partNumber);
+      const diag = extractStorageUploadErrorMessage(err, partNumber);
+      lastErrorMessage = diag.message;
       onPartProgress(partNumber, 0);
+
+      if (import.meta.env.DEV) {
+        console.warn("[AIdeo Upload]", {
+          method: "PUT",
+          partNumber,
+          attempt,
+          category: diag.category,
+          status: diag.status ?? null,
+          retryable: diag.retryable,
+        });
+      }
+
+      if (!diag.retryable) {
+        throw new PermanentStorageUploadError(diag.message);
+      }
       if (attempt < MAX_PART_RETRIES) {
         onRetrying(partNumber, attempt + 1);
-        await sleepWithAbort(400 * attempt, signal);
+        const backoffMs = 500 * Math.pow(2, attempt - 1);
+        await sleepWithAbort(backoffMs, signal);
         continue;
       }
     }
