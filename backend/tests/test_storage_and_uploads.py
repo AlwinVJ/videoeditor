@@ -320,3 +320,78 @@ def test_video_validation_rejects_corrupt_header_and_excess_duration(test_contex
     )
     assert too_long.status_code == 400
     assert "maximum processing limit" in too_long.json()["detail"].lower()
+
+
+def test_multipart_validation_rejects_invalid_part_number_missing_etag_and_size_mismatch(test_context):
+    client = test_context["client"]
+    objects = test_context["objects"]
+
+    init_resp = client.post(
+        "/api/uploads/multipart/init",
+        json={
+            "filename": "clip.mp4",
+            "content_type": "video/mp4",
+            "size_bytes": 20 * 1024 * 1024,
+            "asset_kind": "video",
+        },
+    )
+    assert init_resp.status_code == 200
+    init_data = init_resp.json()
+
+    # Invalid part numbers (0 and >10000) rejected cleanly
+    assert client.post(
+        "/api/uploads/multipart/presign-part",
+        json={
+            "object_key": init_data["object_key"],
+            "b2_upload_id": init_data["b2_upload_id"],
+            "part_number": 0,
+        },
+    ).status_code == 422
+
+    assert client.post(
+        "/api/uploads/multipart/presign-part",
+        json={
+            "object_key": init_data["object_key"],
+            "b2_upload_id": init_data["b2_upload_id"],
+            "part_number": 10001,
+        },
+    ).status_code == 422
+
+    # Missing ETag rejected cleanly
+    assert client.post(
+        "/api/uploads/multipart/complete",
+        json={
+            "upload_id": init_data["upload_id"],
+            "video_id": init_data["video_id"],
+            "object_key": init_data["object_key"],
+            "b2_upload_id": init_data["b2_upload_id"],
+            "filename": "clip.mp4",
+            "content_type": "video/mp4",
+            "size_bytes": 20 * 1024 * 1024,
+            "asset_kind": "video",
+            "parts": [{"part_number": 1, "etag": ""}],
+        },
+    ).status_code == 422
+
+    # Size mismatch between completed B2 object and declared payload size rejected
+    objects[init_data["object_key"]] = {
+        "size": 1024,
+        "content_type": "video/mp4",
+        "bytes": b"mismatch",
+    }
+    mismatch_resp = client.post(
+        "/api/uploads/multipart/complete",
+        json={
+            "upload_id": init_data["upload_id"],
+            "video_id": init_data["video_id"],
+            "object_key": init_data["object_key"],
+            "b2_upload_id": init_data["b2_upload_id"],
+            "filename": "clip.mp4",
+            "content_type": "video/mp4",
+            "size_bytes": 20 * 1024 * 1024,
+            "asset_kind": "video",
+            "parts": [{"part_number": 1, "etag": '"e1"'}],
+        },
+    )
+    assert mismatch_resp.status_code == 400
+    assert "does not match" in mismatch_resp.json()["detail"].lower()

@@ -274,3 +274,34 @@ def test_groq_authentication_failure_reported_distinctly():
         assert diag.configured is True
         assert diag.connected is False
         assert "gsk_invalid_test_key" not in diag.message
+
+
+def test_b2_cors_inspection_surfaces_missing_cors_warning(test_context):
+    from services.storage_service import B2StorageService
+
+    settings = test_context["settings"]
+    s3 = test_context["storage"].client
+    svc = B2StorageService(settings=settings, s3_client=s3)
+
+    s3.get_bucket_cors.side_effect = ClientError(
+        {"Error": {"Code": "NoSuchCorsConfiguration", "Message": "CORS does not exist"}},
+        "GetBucketCors",
+    )
+    diag = svc.diagnose_connectivity(live_check=True)
+    assert diag["status"] == "connected"
+    assert diag["details"]["cors_configured"] is False
+    assert "NoSuchCorsConfiguration" in diag["details"]["cors_issue"]
+
+    s3.get_bucket_cors.side_effect = None
+    s3.get_bucket_cors.return_value = {
+        "CORSRules": [
+            {
+                "AllowedOrigins": ["http://localhost:5173"],
+                "AllowedMethods": ["PUT", "GET", "HEAD"],
+                "ExposeHeaders": ["ETag", "Content-Length"],
+            }
+        ]
+    }
+    diag_ok = svc.diagnose_connectivity(live_check=True)
+    assert diag_ok["details"]["cors_configured"] is True
+    assert "cors_issue" not in diag_ok["details"]

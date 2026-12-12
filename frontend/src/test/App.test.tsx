@@ -13,7 +13,7 @@ import { NotFoundPage } from "@/pages/NotFoundPage";
 import axios from "axios";
 import { apiClient, classifyApiConnectionError } from "@/services/apiClient";
 import { isValidHealthResponse } from "@/services/healthService";
-import { UploadCancelledError, uploadAssetToB2 } from "@/services/uploadService";
+import { UploadCancelledError, uploadAssetToB2, type UploadStatusState } from "@/services/uploadService";
 import { useAppStore } from "@/store/useAppStore";
 import * as healthService from "@/services/healthService";
 
@@ -578,5 +578,62 @@ describe("AIdeo Frontend Application", () => {
     const corsBlocked = await classifyApiConnectionError(networkErr, "http://localhost:8000");
     expect(corsBlocked.category).toBe("cors_error");
     expect(corsBlocked.title).toBe("CORS Policy Blocked");
+  });
+
+  it("reports B2 CORS/network error instead of blaming FastAPI and preserves error across multipart abort", async () => {
+    const postSpy = vi.spyOn(apiClient, "post").mockImplementation(async (url) => {
+      if (url === "/api/uploads/multipart/init") {
+        return {
+          data: {
+            upload_id: "upl_cors",
+            video_id: "vid_cors",
+            object_key: "uploads/vid_cors/original.mp4",
+            b2_upload_id: "b2_cors",
+            part_size_bytes: 16 * 1024 * 1024,
+            total_parts: 2,
+            expires_in_seconds: 900,
+          },
+        } as never;
+      }
+      if (url === "/api/uploads/multipart/presign-part") {
+        return {
+          data: {
+            object_key: "uploads/vid_cors/original.mp4",
+            b2_upload_id: "b2_cors",
+            part_number: 1,
+            upload_url: "https://s3.us-west-004.backblazeb2.com/AIdeo-bucket/part1",
+            expires_in_seconds: 900,
+          },
+        } as never;
+      }
+      return { data: { aborted: true } } as never;
+    });
+
+    vi.spyOn(axios, "put").mockRejectedValue(new axios.AxiosError("Network Error", "ERR_NETWORK"));
+
+    const largeFile = new File(["chunk"], "b2_cors_test.mp4", { type: "video/mp4" });
+    Object.defineProperty(largeFile, "size", { value: 20 * 1024 * 1024 });
+    const states: UploadStatusState[] = [];
+
+    let caught: Error | null = null;
+    try {
+      await uploadAssetToB2(largeFile, "video", {
+        onStateChange: (s) => states.push(s),
+      });
+    } catch (err) {
+      caught = err as Error;
+    }
+
+    expect(caught).not.toBeNull();
+    expect(caught?.message).toMatch(/Backblaze B2/i);
+    expect(caught?.message).toMatch(/CORS/i);
+    expect(caught?.message).not.toMatch(/FastAPI|localhost:8000/i);
+    expect(postSpy).toHaveBeenCalledWith("/api/uploads/multipart/abort", {
+      object_key: "uploads/vid_cors/original.mp4",
+      b2_upload_id: "b2_cors",
+    });
+    expect(states[0]?.phase).toBe("initializing");
+    expect(states.some((s) => s.phase === "retrying")).toBe(true);
+    expect(states[states.length - 1]?.phase).toBe("failed");
   });
 });
