@@ -1,4 +1,10 @@
-import { apiClient, getApiBaseUrl } from "@/services/apiClient";
+import {
+  apiClient,
+  classifyApiConnectionError,
+  getApiBaseUrl,
+  isApiBaseConfigured,
+  type ConnectionDiagnostic,
+} from "@/services/apiClient";
 import type { HealthResponse, LimitsConfigResponse } from "@/types/api";
 
 export function isValidHealthResponse(data: unknown): data is HealthResponse {
@@ -28,9 +34,9 @@ export function isValidLimitsResponse(data: unknown): data is LimitsConfigRespon
 }
 
 export async function fetchBackendHealth(probe = false): Promise<HealthResponse> {
-  if (!getApiBaseUrl()) {
+  if (!isApiBaseConfigured()) {
     throw new Error(
-      "VITE_API_BASE_URL is not configured. Set it in frontend/.env (or Vercel Environment Variables) to connect to the FastAPI backend."
+      "VITE_API_BASE_URL is not configured or invalid. Set VITE_API_BASE_URL=http://localhost:8000 in frontend/.env (or Vercel Environment Variables) and restart Vite."
     );
   }
   const { data } = await apiClient.get<unknown>("/api/health", {
@@ -45,9 +51,9 @@ export async function fetchBackendHealth(probe = false): Promise<HealthResponse>
 }
 
 export async function fetchLimitsConfig(): Promise<LimitsConfigResponse> {
-  if (!getApiBaseUrl()) {
+  if (!isApiBaseConfigured()) {
     throw new Error(
-      "VITE_API_BASE_URL is not configured. Set it in frontend/.env (or Vercel Environment Variables) to connect to the FastAPI backend."
+      "VITE_API_BASE_URL is not configured or invalid. Set VITE_API_BASE_URL=http://localhost:8000 in frontend/.env (or Vercel Environment Variables) and restart Vite."
     );
   }
   const { data } = await apiClient.get<unknown>("/api/config/limits");
@@ -57,4 +63,10 @@ export async function fetchLimitsConfig(): Promise<LimitsConfigResponse> {
     );
   }
   return data;
+}
+
+export async function diagnoseBackendConnectionError(
+  error: unknown
+): Promise<ConnectionDiagnostic> {
+  return classifyApiConnectionError(error, getApiBaseUrl());
 }
