@@ -89,6 +89,65 @@ class B2StorageService:
             self._client_fingerprint = fingerprint
         return self._client
 
+    def _inspect_bucket_cors(self, s3: Any, bucket_name: str) -> Dict[str, Any]:
+        """
+        Inspect Backblaze B2 bucket CORS rules safely so missing browser PUT / ETag
+        permissions are surfaced as actionable diagnostics without blocking startup.
+        """
+        if not hasattr(s3, "get_bucket_cors"):
+            return {}
+        try:
+            resp = s3.get_bucket_cors(Bucket=bucket_name)
+            if not isinstance(resp, dict):
+                return {}
+            rules = resp.get("CORSRules")
+            if not isinstance(rules, list) or len(rules) == 0:
+                return {
+                    "cors_configured": False,
+                    "cors_issue": (
+                        f"Backblaze B2 bucket '{bucket_name}' has no CORS rules configured. "
+                        "Browser direct uploads require B2 CORS allowing 'PUT' and exposing 'ETag'."
+                    ),
+                }
+            has_put = any(
+                "PUT" in [str(m).upper() for m in (rule.get("AllowedMethods") or [])]
+                for rule in rules
+                if isinstance(rule, dict)
+            )
+            has_etag = any(
+                "etag" in [str(h).lower() for h in (rule.get("ExposeHeaders") or [])]
+                for rule in rules
+                if isinstance(rule, dict)
+            )
+            if not has_put or not has_etag:
+                missing_parts = []
+                if not has_put:
+                    missing_parts.append("AllowedMethods=['PUT', 'GET', 'HEAD']")
+                if not has_etag:
+                    missing_parts.append("ExposeHeaders=['ETag']")
+                return {
+                    "cors_configured": False,
+                    "cors_issue": (
+                        f"Backblaze B2 bucket '{bucket_name}' CORS rules are missing "
+                        + " and ".join(missing_parts)
+                        + " needed for browser multipart uploads."
+                    ),
+                }
+            return {"cors_configured": True}
+        except ClientError as exc:
+            err_code = str((exc.response or {}).get("Error", {}).get("Code", ""))
+            if err_code in {"NoSuchCorsConfiguration", "404"}:
+                return {
+                    "cors_configured": False,
+                    "cors_issue": (
+                        f"Backblaze B2 bucket '{bucket_name}' has no CORS configuration (NoSuchCorsConfiguration). "
+                        "Browser direct/multipart uploads will fail until B2 CORS allows 's3_put' and exposes 'ETag'."
+                    ),
+                }
+            return {"cors_configured": None}
+        except Exception:
+            return {"cors_configured": None}
+
     def diagnose_connectivity(
         self,
         live_check: bool = True,
@@ -126,6 +185,9 @@ class B2StorageService:
         try:
             s3 = self.client
             s3.head_bucket(Bucket=cfg.B2_BUCKET_NAME)
+            details: Dict[str, Any] = {"bucket": cfg.B2_BUCKET_NAME, "region": cfg.B2_REGION}
+            cors_info = self._inspect_bucket_cors(s3, cfg.B2_BUCKET_NAME)
+            details.update(cors_info)
             return {
                 "service": "backblaze_b2",
                 "status": "connected",
@@ -133,7 +195,7 @@ class B2StorageService:
                 "connected": True,
                 "available": True,
                 "message": "Backblaze B2 credentials authenticated and bucket is accessible.",
-                "details": {"bucket": cfg.B2_BUCKET_NAME, "region": cfg.B2_REGION},
+                "details": details,
             }
         except StorageConfigurationError as exc:
             return {
@@ -470,6 +532,7 @@ class B2StorageService:
             b2_upload_id = str(resp.get("UploadId") or "").strip()
             if not b2_upload_id:
                 raise RuntimeError("Backblaze B2 did not return an UploadId.")
+            logger.info("Initialized B2 multipart upload key=%s upload_id=%s", validated_key, b2_upload_id[:16])
             return b2_upload_id
         except (BotoCoreError, ClientError) as exc:
             logger.error("create_multipart_upload failed for key=%s: %s", validated_key, exc)
@@ -489,6 +552,7 @@ class B2StorageService:
         if part_number < 1 or part_number > 10000:
             raise StorageValidationError("Part number must be between 1 and 10000.")
         ttl = expires_in or self.settings.PRESIGNED_URL_EXPIRY_SECONDS
+        logger.info("Presigned B2 upload_part key=%s part=%s ttl=%ss", validated_key, part_number, ttl)
         return self.client.generate_presigned_url(
             "upload_part",
             Params={
@@ -535,6 +599,11 @@ class B2StorageService:
                 UploadId=b2_upload_id,
                 MultipartUpload={"Parts": normalized_parts},
             )
+            logger.info(
+                "Completed B2 multipart upload key=%s parts=%s",
+                validated_key,
+                len(normalized_parts),
+            )
             return resp if isinstance(resp, dict) else {}
         except ClientError as exc:
             code = str(exc.response.get("Error", {}).get("Code", ""))
@@ -563,6 +632,7 @@ class B2StorageService:
                 Key=validated_key,
                 UploadId=b2_upload_id,
             )
+            logger.warning("Aborted B2 multipart upload key=%s upload_id=%s", validated_key, b2_upload_id[:16])
             return True
         except ClientError as exc:
             code = str(exc.response.get("Error", {}).get("Code", ""))

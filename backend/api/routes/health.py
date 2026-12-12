@@ -274,6 +274,9 @@ def health_check(
     ffmpeg_diag = _check_ffmpeg()
 
     warnings = list(settings.validate_startup_config())
+    cors_issue = b2_diag.details.get("cors_issue") if isinstance(b2_diag.details, dict) else None
+    if cors_issue and cors_issue not in warnings:
+        warnings.append(str(cors_issue))
     for diag in (b2_diag, groq_diag, pixabay_diag, ffmpeg_diag):
         if diag.status in {"unavailable", "authentication_failed", "bucket_inaccessible"} and diag.message not in warnings:
             warnings.append(diag.message)
