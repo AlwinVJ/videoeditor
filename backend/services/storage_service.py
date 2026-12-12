@@ -1,13 +1,23 @@
+from datetime import datetime, timezone
 import hashlib
 import logging
 from pathlib import Path
 import re
-from typing import Any, Dict, List, Optional
+from threading import Lock
+import time
+from typing import Any, Dict, List, Optional, Tuple
 import uuid
 
 import boto3
+from boto3.s3.transfer import TransferConfig
 from botocore.config import Config
-from botocore.exceptions import BotoCoreError, ClientError
+from botocore.exceptions import (
+    BotoCoreError,
+    ClientError,
+    ConnectTimeoutError,
+    EndpointConnectionError,
+    ReadTimeoutError,
+)
 
 from config.settings import Settings, get_settings
 
@@ -28,17 +38,53 @@ class StorageNotFoundError(FileNotFoundError):
     """Raised when an object is not found in Backblaze B2."""
 
 
+class StorageAuthenticationError(RuntimeError):
+    """Raised when Backblaze B2 rejects credentials or request signatures."""
+
+
+class StoragePermissionError(RuntimeError):
+    """Raised when Backblaze B2 or local OS denies permission for a storage operation."""
+
+
+class StorageBucketNotFoundError(RuntimeError):
+    """Raised when the configured Backblaze B2 bucket does not exist."""
+
+
+class StorageTimeoutError(RuntimeError):
+    """Raised when a Backblaze B2 upload or transfer operation times out."""
+
+
+class StorageMultipartError(RuntimeError):
+    """Raised when a Backblaze B2 multipart upload fails."""
+
+
+class StorageUploadVerificationError(RuntimeError):
+    """Raised when post-upload storage verification detects a missing or mismatched object."""
+
+
+class StorageUnavailableError(RuntimeError):
+    """Raised when Backblaze B2 is temporarily unreachable or unavailable."""
+
+
 class B2StorageService:
     """
     Backblaze B2 S3-compatible object storage service.
     Uses a private bucket with prefix isolation and short-lived presigned URLs.
     """
 
-    def __init__(self, settings: Optional[Settings] = None, s3_client: Optional[Any] = None):
+    def __init__(
+        self,
+        settings: Optional[Settings] = None,
+        s3_client: Optional[Any] = None,
+        upload_retry_backoff_seconds: float = 1.5,
+    ):
         self._explicit_settings = settings
         self._injected_s3_client = s3_client
         self._client = s3_client
+        self._transfer_client = s3_client
         self._client_fingerprint: Optional[str] = None
+        self._client_lock = Lock()
+        self._upload_retry_backoff_seconds = max(0.0, float(upload_retry_backoff_seconds))
 
     @property
     def settings(self) -> Settings:
@@ -56,38 +102,70 @@ class B2StorageService:
         )
         return hashlib.sha256(raw.encode("utf-8")).hexdigest()
 
-    @property
-    def client(self) -> Any:
+    def _ensure_clients(self) -> Tuple[Any, Any]:
         if self._injected_s3_client is not None:
-            return self._injected_s3_client
+            return self._injected_s3_client, self._injected_s3_client
 
         cfg = self.settings
         missing = cfg.missing_b2_fields()
         if missing:
-            self._client = None
-            self._client_fingerprint = None
+            with self._client_lock:
+                self._client = None
+                self._transfer_client = None
+                self._client_fingerprint = None
             raise StorageConfigurationError(
                 "Backblaze B2 storage is not configured. Missing environment variables: "
                 + ", ".join(missing)
             )
 
         fingerprint = self._compute_fingerprint(cfg)
-        if self._client is None or self._client_fingerprint != fingerprint:
-            self._client = boto3.client(
-                "s3",
-                endpoint_url=cfg.B2_ENDPOINT_URL,
-                region_name=cfg.B2_REGION,
-                aws_access_key_id=cfg.B2_ACCESS_KEY_ID,
-                aws_secret_access_key=cfg.B2_SECRET_ACCESS_KEY,
-                config=Config(
-                    signature_version="s3v4",
-                    connect_timeout=4,
-                    read_timeout=6,
-                    retries={"max_attempts": 2, "mode": "standard"},
-                ),
-            )
-            self._client_fingerprint = fingerprint
-        return self._client
+        with self._client_lock:
+            if (
+                self._client is None
+                or self._transfer_client is None
+                or self._client_fingerprint != fingerprint
+            ):
+                # Fast-fail client for health probes, metadata checks, and presigned URLs
+                self._client = boto3.client(
+                    "s3",
+                    endpoint_url=cfg.B2_ENDPOINT_URL,
+                    region_name=cfg.B2_REGION,
+                    aws_access_key_id=cfg.B2_ACCESS_KEY_ID,
+                    aws_secret_access_key=cfg.B2_SECRET_ACCESS_KEY,
+                    config=Config(
+                        signature_version="s3v4",
+                        connect_timeout=4,
+                        read_timeout=6,
+                        retries={"max_attempts": 2, "mode": "standard"},
+                    ),
+                )
+                # Dedicated transfer client with longer socket timeouts for multi-MB uploads/downloads
+                self._transfer_client = boto3.client(
+                    "s3",
+                    endpoint_url=cfg.B2_ENDPOINT_URL,
+                    region_name=cfg.B2_REGION,
+                    aws_access_key_id=cfg.B2_ACCESS_KEY_ID,
+                    aws_secret_access_key=cfg.B2_SECRET_ACCESS_KEY,
+                    config=Config(
+                        signature_version="s3v4",
+                        connect_timeout=15,
+                        read_timeout=120,
+                        retries={"max_attempts": 4, "mode": "standard"},
+                        max_pool_connections=16,
+                    ),
+                )
+                self._client_fingerprint = fingerprint
+            return self._client, self._transfer_client
+
+    @property
+    def client(self) -> Any:
+        api_client, _ = self._ensure_clients()
+        return api_client
+
+    @property
+    def transfer_client(self) -> Any:
+        _, transfer = self._ensure_clients()
+        return transfer
 
     def _inspect_bucket_cors(self, s3: Any, bucket_name: str) -> Dict[str, Any]:
         """
@@ -433,12 +511,194 @@ class B2StorageService:
             logger.error("head_object network error for key=%s: %s", validated_key, exc)
             raise RuntimeError("Failed to communicate with cloud storage.") from exc
 
+    def _build_transfer_config(self) -> TransferConfig:
+        """Build bounded-concurrency multipart TransferConfig aligned with B2 settings."""
+        threshold = max(5 * 1024 * 1024, int(self.settings.multipart_threshold_bytes))
+        chunk_size = max(
+            5 * 1024 * 1024,
+            min(64 * 1024 * 1024, int(self.settings.multipart_part_size_bytes)),
+        )
+        return TransferConfig(
+            multipart_threshold=threshold,
+            multipart_chunksize=chunk_size,
+            max_concurrency=4,
+            use_threads=True,
+        )
+
+    @staticmethod
+    def validate_local_file_for_upload(local_path: Path) -> int:
+        """
+        Verify a local file exists, is a regular non-empty file, and can be opened
+        for reading (ensuring writer handles are closed and accessible) before upload.
+        """
+        src = Path(local_path)
+        if not src.exists():
+            raise FileNotFoundError(f"Processed output file was not found: '{src.name}'.")
+        if not src.is_file():
+            raise StorageValidationError(f"Output path is not a regular file: '{src.name}'.")
+        try:
+            file_size = int(src.stat().st_size)
+        except PermissionError as exc:
+            raise StoragePermissionError(
+                f"Permission denied while inspecting output file '{src.name}'."
+            ) from exc
+        if file_size <= 0:
+            raise StorageValidationError(f"Processed output file '{src.name}' is empty (0 bytes).")
+        try:
+            with open(src, "rb") as fh:
+                fh.read(1)
+        except PermissionError as exc:
+            raise StoragePermissionError(
+                f"Output file '{src.name}' is locked or lacks read permission."
+            ) from exc
+        except OSError as exc:
+            raise RuntimeError(f"Unable to read processed output file '{src.name}': {exc}") from exc
+        return file_size
+
+    @staticmethod
+    def _classify_upload_exception(exc: Exception, operation: str) -> Tuple[Exception, bool]:
+        """Map low-level boto3/OS failures to specific storage exceptions and retryability."""
+        if isinstance(exc, (StorageAuthenticationError, StoragePermissionError, StorageBucketNotFoundError)):
+            return exc, False
+        if isinstance(exc, (StorageTimeoutError, StorageUnavailableError, StorageMultipartError, StorageUploadVerificationError)):
+            return exc, True
+        if isinstance(exc, (FileNotFoundError, StorageValidationError, StorageConfigurationError)):
+            return exc, False
+        if isinstance(exc, PermissionError):
+            return StoragePermissionError("Permission denied while accessing output file."), False
+
+        if isinstance(exc, ClientError):
+            err = exc.response.get("Error", {}) if isinstance(exc.response, dict) else {}
+            code = str(err.get("Code", "") or "")
+            http_status = (
+                exc.response.get("ResponseMetadata", {}).get("HTTPStatusCode")
+                if isinstance(exc.response, dict)
+                else None
+            )
+            if code in {
+                "InvalidAccessKeyId",
+                "SignatureDoesNotMatch",
+                "ExpiredToken",
+                "UnauthorizedAccess",
+                "AuthorizationHeaderMalformed",
+            } or http_status == 401:
+                return (
+                    StorageAuthenticationError(
+                        "Backblaze B2 authentication failed during output upload. "
+                        "Verify B2_ACCESS_KEY_ID and B2_SECRET_ACCESS_KEY."
+                    ),
+                    False,
+                )
+            if code in {"AccessDenied", "Forbidden", "AccountProblem", "403"} or http_status == 403:
+                return (
+                    StoragePermissionError(
+                        "Backblaze B2 denied access while uploading the output video. "
+                        "Verify application key writeFiles permissions."
+                    ),
+                    False,
+                )
+            if code in {"NoSuchBucket"}:
+                return (
+                    StorageBucketNotFoundError(
+                        "Configured Backblaze B2 bucket was not found. Verify B2_BUCKET_NAME."
+                    ),
+                    False,
+                )
+            if code in {"InvalidPart", "InvalidPartOrder", "EntityTooSmall", "NoSuchUpload", "MalformedXML"}:
+                return (
+                    StorageMultipartError(
+                        f"Backblaze B2 multipart upload failed during {operation} ({code})."
+                    ),
+                    True,
+                )
+            if code in {"RequestTimeout", "408"} or http_status == 408:
+                return (
+                    StorageTimeoutError("Cloud storage upload request timed out. Please retry."),
+                    True,
+                )
+            if code in {"SlowDown", "ServiceUnavailable", "InternalError", "500", "502", "503", "504"} or (
+                isinstance(http_status, int) and http_status >= 500
+            ):
+                return (
+                    StorageUnavailableError(
+                        f"Backblaze B2 storage service is temporarily unavailable ({code or http_status})."
+                    ),
+                    True,
+                )
+            return (
+                RuntimeError(
+                    f"Cloud storage rejected output upload during {operation} ({code or 'ClientError'})."
+                ),
+                False,
+            )
+
+        if isinstance(exc, (ReadTimeoutError, ConnectTimeoutError, TimeoutError)):
+            return (
+                StorageTimeoutError(
+                    "Timed out while uploading output video to Backblaze B2. "
+                    "You can safely retry the cloud upload."
+                ),
+                True,
+            )
+
+        if isinstance(exc, (EndpointConnectionError, ConnectionError)):
+            return (
+                StorageUnavailableError(
+                    "Could not reach Backblaze B2 cloud storage during output upload."
+                ),
+                True,
+            )
+
+        if isinstance(exc, BotoCoreError):
+            return (
+                StorageUnavailableError(
+                    f"Cloud storage transfer failed during {operation} ({type(exc).__name__})."
+                ),
+                True,
+            )
+
+        return RuntimeError(f"Failed to upload output file to cloud storage ({type(exc).__name__})."), False
+
+    def _abort_incomplete_multipart_uploads_for_key(self, validated_key: str) -> None:
+        """Best-effort cleanup of incomplete multipart uploads left on B2 for a specific key."""
+        client = self.transfer_client
+        if not hasattr(client, "list_multipart_uploads") or not hasattr(client, "abort_multipart_upload"):
+            return
+        try:
+            resp = client.list_multipart_uploads(Bucket=self.bucket_name, Prefix=validated_key)
+            if not isinstance(resp, dict):
+                return
+            for upload in resp.get("Uploads") or []:
+                if not isinstance(upload, dict):
+                    continue
+                if upload.get("Key") == validated_key and upload.get("UploadId"):
+                    try:
+                        client.abort_multipart_upload(
+                            Bucket=self.bucket_name,
+                            Key=validated_key,
+                            UploadId=upload["UploadId"],
+                        )
+                        logger.warning(
+                            "Aborted incomplete B2 multipart upload key=%s upload_id=%s",
+                            validated_key,
+                            str(upload["UploadId"])[:16],
+                        )
+                    except Exception as abort_exc:
+                        logger.warning(
+                            "Failed to abort incomplete multipart upload key=%s: %s",
+                            validated_key,
+                            type(abort_exc).__name__,
+                        )
+        except Exception:
+            # Never mask the primary upload failure during best-effort cleanup
+            pass
+
     def download_file(self, object_key: str, destination_path: Path) -> Path:
         validated_key = self.validate_object_key(object_key)
         dest = Path(destination_path)
         dest.parent.mkdir(parents=True, exist_ok=True)
         try:
-            self.client.download_file(self.bucket_name, validated_key, str(dest))
+            self.transfer_client.download_file(self.bucket_name, validated_key, str(dest))
             if not dest.exists() or dest.stat().st_size == 0:
                 raise RuntimeError("Downloaded file from cloud storage is empty.")
             return dest
@@ -452,27 +712,171 @@ class B2StorageService:
             logger.error("download_file BotoCoreError for key=%s: %s", validated_key, exc)
             raise RuntimeError("Cloud storage connection error during file download.") from exc
 
+    def upload_file_verified(
+        self,
+        local_path: Path,
+        object_key: str,
+        content_type: str = "video/mp4",
+        *,
+        job_id: Optional[str] = None,
+        input_key: Optional[str] = None,
+        max_attempts: int = 3,
+        verify_upload: bool = True,
+    ) -> Dict[str, Any]:
+        """
+        Validate a processed local file, upload it to Backblaze B2 with bounded retries
+        and multipart transfer tuning, and verify object existence and size in B2.
+        """
+        validated_key = self.validate_object_key(object_key)
+        src = Path(local_path)
+        file_size = self.validate_local_file_for_upload(src)
+        attempts = max(1, int(max_attempts))
+
+        started_dt = datetime.now(timezone.utc)
+        t0 = time.monotonic()
+        logger.info(
+            "Starting B2 upload operation=upload_file job_id=%s input_key=%s output_key=%s "
+            "local_path=%s size_bytes=%s content_type=%s started_at=%s",
+            job_id or "-",
+            input_key or "-",
+            validated_key,
+            str(src),
+            file_size,
+            content_type,
+            started_dt.isoformat(),
+        )
+
+        last_exc: Optional[Exception] = None
+        for attempt in range(1, attempts + 1):
+            current_op = "upload_file"
+            try:
+                client = self.transfer_client
+                upload_kwargs: Dict[str, Any] = {
+                    "ExtraArgs": {"ContentType": content_type},
+                }
+                if self._injected_s3_client is None:
+                    upload_kwargs["Config"] = self._build_transfer_config()
+
+                try:
+                    client.upload_file(
+                        str(src),
+                        self.bucket_name,
+                        validated_key,
+                        **upload_kwargs,
+                    )
+                except TypeError:
+                    # Fallback for custom/mocked S3 clients without Config parameter
+                    upload_kwargs.pop("Config", None)
+                    client.upload_file(
+                        str(src),
+                        self.bucket_name,
+                        validated_key,
+                        **upload_kwargs,
+                    )
+
+                verified_meta: Dict[str, Any] = {
+                    "content_length": file_size,
+                    "content_type": content_type,
+                    "etag": "",
+                    "version_id": None,
+                }
+                if verify_upload:
+                    current_op = "head_object_verify"
+                    try:
+                        verified_meta = self.head_object(validated_key)
+                    except StorageNotFoundError as exc:
+                        raise StorageUploadVerificationError(
+                            f"Uploaded output object '{validated_key}' was not found during B2 verification."
+                        ) from exc
+                    except RuntimeError as exc:
+                        raise StorageUploadVerificationError(
+                            f"Could not verify uploaded output object '{validated_key}' in cloud storage."
+                        ) from exc
+
+                    stored_size = int(verified_meta.get("content_length", 0) or 0)
+                    if stored_size != file_size:
+                        raise StorageUploadVerificationError(
+                            f"Uploaded object size mismatch for '{validated_key}': "
+                            f"expected {file_size} bytes, stored {stored_size} bytes."
+                        )
+
+                completed_dt = datetime.now(timezone.utc)
+                duration_s = round(time.monotonic() - t0, 3)
+                logger.info(
+                    "Completed B2 upload operation=upload_file job_id=%s input_key=%s output_key=%s "
+                    "local_path=%s size_bytes=%s verified_size=%s etag=%s completed_at=%s duration_s=%.3f",
+                    job_id or "-",
+                    input_key or "-",
+                    validated_key,
+                    str(src),
+                    file_size,
+                    verified_meta.get("content_length", file_size),
+                    verified_meta.get("etag") or "-",
+                    completed_dt.isoformat(),
+                    duration_s,
+                )
+                return {
+                    "object_key": validated_key,
+                    "size_bytes": int(verified_meta.get("content_length", file_size) or file_size),
+                    "content_type": verified_meta.get("content_type") or content_type,
+                    "etag": verified_meta.get("etag") or "",
+                    "version_id": verified_meta.get("version_id"),
+                    "duration_seconds": duration_s,
+                }
+
+            except Exception as exc:
+                classified, retryable = self._classify_upload_exception(exc, current_op)
+                last_exc = classified
+                duration_s = round(time.monotonic() - t0, 3)
+                sanitized_msg = str(classified)
+                logger.error(
+                    "B2 upload attempt %s/%s failed operation=%s job_id=%s input_key=%s output_key=%s "
+                    "local_path=%s size_bytes=%s duration_s=%.3f exc_class=%s retryable=%s error=%s",
+                    attempt,
+                    attempts,
+                    current_op,
+                    job_id or "-",
+                    input_key or "-",
+                    validated_key,
+                    str(src),
+                    file_size,
+                    duration_s,
+                    type(exc).__name__,
+                    retryable,
+                    sanitized_msg,
+                )
+                self._abort_incomplete_multipart_uploads_for_key(validated_key)
+                if not retryable or attempt >= attempts:
+                    raise classified from exc
+
+                delay = self._upload_retry_backoff_seconds * (2 ** (attempt - 1))
+                if delay > 0:
+                    time.sleep(delay)
+
+        assert last_exc is not None
+        raise last_exc
+
     def upload_file(
         self,
         local_path: Path,
         object_key: str,
         content_type: str = "video/mp4",
+        *,
+        job_id: Optional[str] = None,
+        input_key: Optional[str] = None,
+        max_attempts: int = 3,
+        verify_upload: bool = True,
     ) -> str:
-        validated_key = self.validate_object_key(object_key)
-        src = Path(local_path)
-        if not src.exists() or not src.is_file() or src.stat().st_size == 0:
-            raise FileNotFoundError("Local file to upload is missing or empty.")
-        try:
-            self.client.upload_file(
-                str(src),
-                self.bucket_name,
-                validated_key,
-                ExtraArgs={"ContentType": content_type},
-            )
-            return validated_key
-        except (BotoCoreError, ClientError) as exc:
-            logger.error("upload_file failed for key=%s: %s", validated_key, exc)
-            raise RuntimeError("Failed to upload output file to cloud storage.") from exc
+        result = self.upload_file_verified(
+            local_path=local_path,
+            object_key=object_key,
+            content_type=content_type,
+            job_id=job_id,
+            input_key=input_key,
+            max_attempts=max_attempts,
+            verify_upload=verify_upload,
+        )
+        return str(result["object_key"])
 
     def delete_object(self, object_key: str, purge_all_versions: bool = True) -> bool:
         """
