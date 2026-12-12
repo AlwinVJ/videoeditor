@@ -189,12 +189,13 @@ The Vite development server starts on `http://localhost:5173`. Set `VITE_API_BAS
 ```bash
 cd backend
 python -m venv .venv
-# Windows PowerShell: .venv\Scripts\Activate.ps1
+# Windows PowerShell (inside backend/): .venv\Scripts\Activate.ps1
+# (Or if using a shared repo-root venv: ..\.venv\Scripts\Activate.ps1)
 # macOS/Linux: source .venv/bin/activate
 pip install -r requirements.txt
 cp .env.example .env
 # Populate B2_*, GROQ_API_KEY, PIXABAY_API_KEY in backend/.env
-uvicorn main:app --reload --host 0.0.0.0 --port 8000
+uvicorn main:app --reload --host 127.0.0.1 --port 8000
 ```
 
 - **Backblaze B2 Key Format:** Set `B2_ACCESS_KEY_ID` to your Backblaze **Application Key `keyID`** (12-char Master keyID or 25-char `004...`/`005...` Scoped keyID) — not the 24-char **Bucket ID** — and `B2_SECRET_ACCESS_KEY` to its `applicationKey`.
