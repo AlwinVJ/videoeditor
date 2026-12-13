@@ -16,7 +16,7 @@ export interface ConfirmDialogProps {
 
 export function ConfirmDialog({
   open,
-  title = "Clear current video?",
+  title = "Clear Current Video?",
   description = "This will permanently delete the original video, processed output, and associated files from cloud storage. This action cannot be undone.",
   confirmLabel = "Delete Video",
   cancelLabel = "Cancel",

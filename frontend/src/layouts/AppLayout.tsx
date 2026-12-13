@@ -237,6 +237,7 @@ export function AppLayout() {
               aria-label="Clear Video"
               title={activeWorkspaceVideo?.filename}
               onClick={() => {
+                setMobileOpen(false);
                 setVideoDeletingState({ videoDeleteError: null });
                 setClearConfirmOpen(true);
               }}

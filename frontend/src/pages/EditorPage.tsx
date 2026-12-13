@@ -199,7 +199,7 @@ export function EditorPage({ handlers }: { handlers?: EditorActionHandlers }) {
                 title="Drag & drop your video here"
                 subtitle={`or click to browse • MP4, MOV, AVI up to ${maxUploadLabel}`}
                 buttonLabel="Browse Files"
-                disabled={isBusy}
+                disabled={isBusy || videoDeleting}
                 uploadProgress={uploadProgress}
                 uploadStatusText={uploadStatusMessage}
                 onCancelUpload={handlers?.onCancelVideoUpload}
@@ -227,7 +227,7 @@ export function EditorPage({ handlers }: { handlers?: EditorActionHandlers }) {
                 blurLevel={blurLevel}
                 backgroundImage={backgroundImage}
                 bgUploadProgress={bgUploadProgress}
-                disabled={isBusy}
+                disabled={isBusy || videoDeleting}
                 onEffectChange={setEffect}
                 onBlurLevelChange={setBlurLevel}
                 onBackgroundImageSelected={handleBgSelected}
