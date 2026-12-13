@@ -20,7 +20,9 @@ import {
   searchManualStock,
   searchSuggestedStock,
   startBrollCompose,
+  startMixedMediaProcess,
   startTranscriptionJob,
+  validateMixedMediaTimeline,
 } from "@/services/brollService";
 import type { EditorActionHandlers } from "@/pages/EditorPage";
 import type { BrollActionHandlers } from "@/pages/BrollPage";
@@ -432,7 +434,7 @@ export function useBrollWorkflow(): BrollActionHandlers {
   }, []);
 
   const onSearchSuggested = useCallback(async () => {
-    const { keywords, transcript, setSuggestedState } = useAppStore.getState();
+    const { keywords, transcript, mediaFilter, setSuggestedState } = useAppStore.getState();
     if (!keywords || keywords.length === 0) {
       setSuggestedState(
         null,
@@ -445,6 +447,7 @@ export function useBrollWorkflow(): BrollActionHandlers {
         keywords,
         transcript,
         video_duration: getTotalDuration(),
+        media_type: mediaFilter,
       });
       setSuggestedState(clips, null);
     } catch (err) {
@@ -455,11 +458,11 @@ export function useBrollWorkflow(): BrollActionHandlers {
     }
   }, []);
 
-  const onSearchManual = useCallback(async (query: string) => {
+  const onSearchManual = useCallback(async (query: string, page = 1) => {
     const cleaned = query.trim();
-    const { transcript, setManualState } = useAppStore.getState();
+    const { transcript, mediaFilter, manualClips, setManualState } = useAppStore.getState();
     if (!cleaned) {
-      setManualState("", null, "Please enter search keywords before searching for stock footage.");
+      setManualState("", null, "Please enter search keywords before searching for stock footage.", 1);
       return;
     }
     try {
@@ -467,13 +470,27 @@ export function useBrollWorkflow(): BrollActionHandlers {
         query: cleaned,
         transcript,
         video_duration: getTotalDuration(),
+        page,
+        media_type: mediaFilter,
       });
-      setManualState(cleaned, clips, null);
+      if (page > 1 && manualClips && manualClips.length > 0) {
+        const seen = new Set(
+          manualClips.map((c) => `${c.media_type || "video"}:${String(c.id)}`)
+        );
+        const merged = [
+          ...manualClips,
+          ...clips.filter((c) => !seen.has(`${c.media_type || "video"}:${String(c.id)}`)),
+        ];
+        setManualState(cleaned, merged, null, page);
+      } else {
+        setManualState(cleaned, clips, null, page);
+      }
     } catch (err) {
       setManualState(
         cleaned,
-        null,
-        err instanceof Error ? err.message : "Manual stock footage search failed."
+        page > 1 ? manualClips : null,
+        err instanceof Error ? err.message : "Manual stock footage search failed.",
+        page
       );
     }
   }, []);
@@ -621,6 +638,100 @@ export function useBrollWorkflow(): BrollActionHandlers {
     }
   }, [pollBrollComposeJob]);
 
+  const onComposeMixedMedia = useCallback(async () => {
+    const activeVideo = getActiveVideo();
+    const {
+      timelineSegments,
+      introConfig,
+      outroConfig,
+      brollComposeStatus,
+      setBrollComposeState,
+      setTimelineSegments,
+    } = useAppStore.getState();
+
+    if (!activeVideo) return;
+    if (brollComposeStatus === "queued" || brollComposeStatus === "processing") return;
+
+    if (introConfig.enabled && !introConfig.title.trim()) {
+      setBrollComposeState({
+        brollComposeError: "Please enter a title for the Introductory Card or disable it.",
+      });
+      return;
+    }
+    if (outroConfig.enabled && !outroConfig.title.trim()) {
+      setBrollComposeState({
+        brollComposeError: "Please enter text for the Thank-You Card or disable it.",
+      });
+      return;
+    }
+
+    const segmentsToUse =
+      timelineSegments.length > 0
+        ? timelineSegments
+        : [
+            {
+              segment_id: `orig_full_${activeVideo.videoId}`,
+              segment_type: "original_video" as const,
+              order: 0,
+              source_asset_id: activeVideo.videoId,
+              source_url: activeVideo.previewUrl,
+              title: activeVideo.filename,
+              start_time: 0,
+              duration: Math.max(0.5, Number((activeVideo.metadata?.duration ?? 5).toFixed(2))),
+              fit_mode: "contain" as const,
+              transition: "none" as const,
+            },
+          ];
+
+    setBrollComposeState({
+      brollComposeStatus: "queued",
+      brollComposeStage: "queued",
+      brollComposeProgress: 0,
+      brollComposeMessage: "Validating mixed-media timeline...",
+      brollComposeError: null,
+      brollComposeUploadRetryable: false,
+    });
+
+    try {
+      const payload = {
+        video_id: activeVideo.videoId,
+        segments: segmentsToUse,
+        intro: introConfig,
+        outro: outroConfig,
+        preserve_original_audio: true,
+      };
+      const normalized = await validateMixedMediaTimeline(payload);
+      if (timelineSegments.length > 0) {
+        const bodyOnly = normalized.segments.filter(
+          (s) => s.segment_type !== "intro_card" && s.segment_type !== "thank_you_card"
+        );
+        setTimelineSegments(bodyOnly);
+      }
+
+      const job = await startMixedMediaProcess(payload);
+      setBrollComposeState({
+        brollComposeJobId: job.job_id,
+        brollComposeStatus: job.status,
+        brollComposeStage: job.stage ?? "queued",
+        brollComposeProgress: job.progress,
+        brollComposeMessage: job.message,
+        brollComposeUploadRetryable: Boolean(job.upload_retryable),
+      });
+
+      await pollBrollComposeJob(job.job_id);
+    } catch (err) {
+      if (mountedRef.current) {
+        setBrollComposeState({
+          brollComposeStatus: "failed",
+          brollComposeStage: "failed",
+          brollComposeError:
+            err instanceof Error ? err.message : "Mixed-media video composition failed.",
+          brollComposeUploadRetryable: false,
+        });
+      }
+    }
+  }, [pollBrollComposeJob]);
+
   const onRetryBrollUpload = useCallback(async () => {
     const {
       brollComposeJobId,
@@ -694,6 +805,7 @@ export function useBrollWorkflow(): BrollActionHandlers {
     onSearchManual,
     onSyncPlacements,
     onComposeBroll,
+    onComposeMixedMedia,
     onRetryBrollUpload,
     onRefreshBrollVideoUrl,
   };

@@ -44,10 +44,15 @@ def _stream_download_url(
 
     cached_path.parent.mkdir(parents=True, exist_ok=True)
     tmp_download_path = cached_path.with_suffix(cached_path.suffix + ".part.tmp")
-    req = urllib.request.Request(
-        remote_url_str,
-        headers={"User-Agent": "Mozilla/5.0 (AIdeo/1.0; Python-BrollPipeline)"},
-    )
+    headers = {
+        "User-Agent": (
+            "Mozilla/5.0 (Windows NT 10.0; Win64; x64) "
+            "AppleWebKit/537.36 (KHTML, like Gecko) Chrome/124.0.0.0 Safari/537.36"
+        )
+    }
+    if "pixabay.com" in remote_url_str:
+        headers["Referer"] = "https://pixabay.com/"
+    req = urllib.request.Request(remote_url_str, headers=headers)
 
     try:
         with urllib.request.urlopen(req, timeout=timeout) as response:
@@ -84,6 +89,41 @@ def _stream_download_url(
         raise RuntimeError(f"Unexpected error while downloading {label}: {str(e)}") from e
 
 
+def _download_with_fallbacks(
+    candidate_urls: List[Optional[str]],
+    cached_path: Path,
+    label: str,
+    timeout: int = DEFAULT_DOWNLOAD_TIMEOUT,
+    min_cached_bytes: int = 1024,
+) -> Path:
+    """Attempt downloading candidate URLs in priority order, falling back on CDN rate limits."""
+    urls: List[str] = []
+    seen = set()
+    for raw in candidate_urls:
+        if raw and str(raw).strip():
+            cleaned = str(raw).strip()
+            if cleaned not in seen:
+                seen.add(cleaned)
+                urls.append(cleaned)
+
+    last_exc: Optional[Exception] = None
+    for url in urls:
+        try:
+            return _stream_download_url(
+                url,
+                cached_path,
+                label=label,
+                timeout=timeout,
+                min_cached_bytes=min_cached_bytes,
+            )
+        except Exception as exc:
+            last_exc = exc
+            continue
+
+    assert last_exc is not None
+    raise last_exc
+
+
 def download_stock_clip(
     clip: Dict[str, Any],
     temp_dir: Path,
@@ -104,8 +144,12 @@ def download_stock_clip(
             if p.exists() and p.is_file() and p.stat().st_size > 0:
                 return p
 
-    remote_url = clip.get("download_url") or clip.get("preview_url") or clip.get("source_url")
-    if not remote_url or not str(remote_url).strip():
+    candidates = [
+        clip.get("download_url"),
+        clip.get("source_url"),
+        clip.get("preview_url"),
+    ]
+    if not any(c and str(c).strip() for c in candidates):
         raise ValueError(
             f"Stock clip #{clip_id} does not contain a valid download or preview URL."
         )
@@ -113,8 +157,8 @@ def download_stock_clip(
     temp_dir = Path(temp_dir)
     temp_dir.mkdir(parents=True, exist_ok=True)
     cached_path = temp_dir / f"stock_clip_{clip_id}.mp4"
-    return _stream_download_url(
-        str(remote_url).strip(),
+    return _download_with_fallbacks(
+        candidates,
         cached_path,
         label=f"stock clip #{clip_id}",
         timeout=timeout,
@@ -164,15 +208,17 @@ def download_stock_image(
     else:
         raise ValueError("Invalid stock image asset.")
 
-    remote_url = (
-        asset_dict.get("download_url")
-        or asset_dict.get("source_url")
-        or asset_dict.get("preview_url")
-        or asset_dict.get("image_url")
-    )
+    candidates = [
+        asset_dict.get("download_url"),
+        asset_dict.get("source_url"),
+        asset_dict.get("preview_url"),
+        asset_dict.get("image_url"),
+        asset_dict.get("thumbnail_url"),
+    ]
+    first_url = next((str(c).strip() for c in candidates if c and str(c).strip()), None)
     asset_id = asset_dict.get("id") or asset_dict.get("source_asset_id")
-    if not asset_id and remote_url:
-        asset_id = hashlib.sha1(str(remote_url).encode("utf-8")).hexdigest()[:10]
+    if not asset_id and first_url:
+        asset_id = hashlib.sha1(first_url.encode("utf-8")).hexdigest()[:10]
     asset_id = re.sub(r"[^a-zA-Z0-9_-]", "_", str(asset_id or "img"))
 
     temp_dir = Path(temp_dir)
@@ -191,11 +237,11 @@ def download_stock_image(
                 break
 
     if local_source is None:
-        if not remote_url or not str(remote_url).strip():
+        if not first_url:
             raise ValueError(f"Stock image #{asset_id} does not contain a valid image URL.")
         raw_path = temp_dir / f"stock_image_{asset_id}.raw"
-        local_source = _stream_download_url(
-            str(remote_url).strip(),
+        local_source = _download_with_fallbacks(
+            candidates,
             raw_path,
             label=f"stock image #{asset_id}",
             timeout=timeout,
@@ -694,12 +740,13 @@ def compose_mixed_media_video(
 
         if seg_type in {"intro_card", "thank_you_card"}:
             bg_img_path: Optional[Path] = None
-            src_url = seg.get("source_url")
+            src_url = seg.get("source_url") or seg.get("thumbnail_url")
             if src_url:
                 bg_img_path = download_stock_image(
                     {
                         "id": seg.get("source_asset_id") or seg_id,
-                        "download_url": src_url,
+                        "download_url": seg.get("source_url"),
+                        "thumbnail_url": seg.get("thumbnail_url"),
                         "local_path": seg.get("local_path"),
                     },
                     temp_dir,
@@ -730,6 +777,7 @@ def compose_mixed_media_video(
                 {
                     "id": seg.get("source_asset_id") or seg_id,
                     "download_url": seg.get("source_url"),
+                    "thumbnail_url": seg.get("thumbnail_url"),
                     "local_path": seg.get("local_path"),
                 },
                 temp_dir,

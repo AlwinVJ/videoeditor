@@ -3,6 +3,9 @@ from pydantic import BaseModel, Field, field_validator
 from schemas.processing import JobStatus
 
 MediaTypeFilter = Literal["all", "video", "image"]
+SegmentType = Literal["original_video", "stock_video", "stock_image", "intro_card", "thank_you_card"]
+FitMode = Literal["cover", "contain"]
+TransitionType = Literal["none", "fade"]
 
 
 class TranscriptSegment(BaseModel):
@@ -130,3 +133,65 @@ class BrollJobStatusResponse(BaseModel):
     upload_retryable: bool = False
     created_at: str
     updated_at: str
+
+
+class TimelineSegmentSchema(BaseModel):
+    segment_id: str = Field(..., min_length=1, max_length=64)
+    segment_type: SegmentType
+    order: int = Field(default=0, ge=0)
+    source_asset_id: Optional[str] = Field(default=None, max_length=128)
+    source_url: Optional[str] = Field(default=None, max_length=2048)
+    thumbnail_url: Optional[str] = Field(default=None, max_length=2048)
+    title: Optional[str] = Field(default=None, max_length=160)
+    subtitle: Optional[str] = Field(default=None, max_length=240)
+    start_time: float = Field(default=0.0, ge=0.0)
+    duration: float = Field(..., gt=0.0, le=600.0)
+    timeline_start: float = Field(default=0.0, ge=0.0)
+    timeline_end: float = Field(default=0.0, ge=0.0)
+    width: Optional[int] = Field(default=None, ge=0)
+    height: Optional[int] = Field(default=None, ge=0)
+    aspect_ratio: Optional[str] = Field(default=None, max_length=32)
+    fit_mode: FitMode = "cover"
+    transition: TransitionType = "none"
+    provider: Optional[str] = Field(default=None, max_length=64)
+    attribution: Optional[str] = Field(default=None, max_length=160)
+    keyword: Optional[str] = Field(default=None, max_length=100)
+    background_color: str = Field(default="#14151F", max_length=32)
+
+
+class TitleCardConfig(BaseModel):
+    enabled: bool = False
+    title: str = Field(default="", max_length=160)
+    subtitle: str = Field(default="", max_length=240)
+    duration: float = Field(default=4.0, ge=1.0, le=30.0)
+    image_url: Optional[str] = Field(default=None, max_length=2048)
+    image_id: Optional[str] = Field(default=None, max_length=128)
+    thumbnail_url: Optional[str] = Field(default=None, max_length=2048)
+    fit_mode: FitMode = "cover"
+    background_color: str = Field(default="#14151F", max_length=32)
+    attribution: Optional[str] = Field(default=None, max_length=160)
+    transition: TransitionType = "none"
+
+
+class IntroCardConfig(TitleCardConfig):
+    pass
+
+
+class OutroCardConfig(TitleCardConfig):
+    title: str = Field(default="Thank You for Watching", max_length=160)
+    subtitle: str = Field(default="Like, Share & Subscribe", max_length=240)
+
+
+class MixedMediaTimelineRequest(BaseModel):
+    video_id: str = Field(..., min_length=4, max_length=128)
+    segments: List[TimelineSegmentSchema] = Field(default_factory=list, max_length=40)
+    intro: Optional[IntroCardConfig] = None
+    outro: Optional[OutroCardConfig] = None
+    preserve_original_audio: bool = True
+
+
+class NormalizedTimelineResponse(BaseModel):
+    video_id: str
+    segments: List[TimelineSegmentSchema] = Field(default_factory=list)
+    total_duration: float
+    segment_count: int
