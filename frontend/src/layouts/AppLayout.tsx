@@ -1,4 +1,4 @@
-import { useCallback, useEffect, useState } from "react";
+import { useEffect, useState } from "react";
 import { NavLink, Outlet, useLocation } from "react-router-dom";
 import { useShallow } from "zustand/react/shallow";
 import {
@@ -10,7 +10,6 @@ import {
   PanelLeftClose,
   PanelLeftOpen,
   PlaySquare,
-  Settings,
   Trash2,
   X,
 } from "lucide-react";
@@ -40,12 +39,9 @@ export function AppLayout() {
   const [mobileOpen, setMobileOpen] = useState(false);
   const [sidebarCollapsed, setSidebarCollapsed] = useState(false);
   const [clearConfirmOpen, setClearConfirmOpen] = useState(false);
-  const [healthLoading, setHealthLoading] = useState(true);
   const location = useLocation();
   const { clearVideoWorkspace } = useClearVideoWorkspace();
   const {
-    backendHealth,
-    backendHealthError,
     setBackendHealth,
     setLimitsConfig,
     sourceVideo,
@@ -64,8 +60,6 @@ export function AppLayout() {
     clearWorkspaceNotice,
   } = useAppStore(
     useShallow((s) => ({
-      backendHealth: s.backendHealth,
-      backendHealthError: s.backendHealthError,
       setBackendHealth: s.setBackendHealth,
       setLimitsConfig: s.setLimitsConfig,
       sourceVideo: s.sourceVideo,
@@ -98,31 +92,9 @@ export function AppLayout() {
     return () => window.removeEventListener("keydown", onKeyDown);
   }, [mobileOpen]);
 
-  const checkHealth = useCallback(async () => {
-    setHealthLoading(true);
-    try {
-      const [healthRes, limitsRes] = await Promise.allSettled([
-        fetchBackendHealth(false),
-        fetchLimitsConfig(),
-      ]);
-      if (healthRes.status === "fulfilled") {
-        setBackendHealth(healthRes.value, null, null);
-      } else {
-        const diag = await diagnoseBackendConnectionError(healthRes.reason);
-        setBackendHealth(null, diag.message, diag.title);
-      }
-      if (limitsRes.status === "fulfilled") {
-        setLimitsConfig(limitsRes.value);
-      }
-    } finally {
-      setHealthLoading(false);
-    }
-  }, [setBackendHealth, setLimitsConfig]);
-
   useEffect(() => {
     let active = true;
     const run = async () => {
-      setHealthLoading(true);
       try {
         const [healthRes, limitsRes] = await Promise.allSettled([
           fetchBackendHealth(false),
@@ -140,8 +112,8 @@ export function AppLayout() {
         if (limitsRes.status === "fulfilled") {
           setLimitsConfig(limitsRes.value);
         }
-      } finally {
-        if (active) setHealthLoading(false);
+      } catch {
+        // Handled cleanly in healthRes fallback
       }
     };
     run();
@@ -266,9 +238,9 @@ export function AppLayout() {
         </nav>
       </div>
 
-      {/* Bottom Workspace Indicator + Settings/Engine Status */}
-      <div className="space-y-3 border-t border-[#211C18] pt-4">
-        {hasWorkspaceVideo && activeWorkspaceVideo && (
+      {/* Bottom Workspace Indicator */}
+      {hasWorkspaceVideo && activeWorkspaceVideo && (
+        <div className="border-t border-[#211C18] pt-4">
           <div className="space-y-2.5">
             <div
               className={cn(
@@ -329,71 +301,8 @@ export function AppLayout() {
               {!collapsed && (videoDeleting ? "Deleting..." : "Clear Video")}
             </Button>
           </div>
-        )}
-
-        <div
-          className={cn(
-            "flex gap-2 px-1 pt-1",
-            collapsed ? "flex-col items-center" : "items-center justify-between"
-          )}
-        >
-          <NavLink
-            to="/settings"
-            title="Settings"
-            aria-label="Settings"
-            onClick={() => setMobileOpen(false)}
-            className={({ isActive }) =>
-              cn(
-                "flex min-w-0 items-center gap-2 rounded-md px-1.5 py-1 text-xs transition-colors",
-                isActive ? "text-[#F2EEE8]" : "text-[#8C8277] hover:text-[#F2EEE8]"
-              )
-            }
-          >
-            <Settings className="h-3.5 w-3.5 shrink-0" />
-            {!collapsed && <span>Settings</span>}
-          </NavLink>
-
-          <button
-            type="button"
-            onClick={checkHealth}
-            title={backendHealthError || "Refresh backend connection status"}
-            aria-label={
-              isAnyProcessing
-                ? `Processing ${processingProgress}%`
-                : healthLoading
-                  ? "Connecting"
-                  : backendHealth?.services
-                    ? "Engine Ready"
-                    : "Backend Offline"
-            }
-            className="inline-flex items-center gap-1.5 rounded-md px-1.5 py-1 text-[11px] text-[#8C8277] transition-colors hover:text-[#F2EEE8]"
-          >
-            <span
-              className={cn(
-                "h-1.5 w-1.5 rounded-full",
-                isAnyProcessing
-                  ? "animate-pulse bg-[#FF8847]"
-                  : healthLoading
-                    ? "bg-amber-400"
-                    : backendHealth?.services
-                      ? "bg-[#34D399]"
-                      : "bg-red-400"
-              )}
-            />
-            {!collapsed && (
-              <span>
-                {isAnyProcessing
-                  ? `${processingProgress}%`
-                  : healthLoading
-                    ? "Connecting..."
-                    : backendHealth?.services
-                      ? "Engine Ready"
-                      : "Backend Offline"}
-              </span>
-            )}
-          </button>
         </div>
-      </div>
+      )}
     </div>
   );
 

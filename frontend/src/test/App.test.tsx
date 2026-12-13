@@ -8,7 +8,6 @@ import { DashboardPage } from "@/pages/DashboardPage";
 import { EditorPage } from "@/pages/EditorPage";
 import { BrollPage } from "@/pages/BrollPage";
 import { PreviewPage } from "@/pages/PreviewPage";
-import { SettingsPage } from "@/pages/SettingsPage";
 import { ErrorBoundary } from "@/components/common/ErrorBoundary";
 import { NotFoundPage } from "@/pages/NotFoundPage";
 import axios from "axios";
@@ -92,7 +91,7 @@ describe("AIdeo Frontend Application", () => {
             <Route path="/editor" element={<EditorPage handlers={extraProps?.editorHandlers} />} />
             <Route path="/broll" element={<BrollPage />} />
             <Route path="/preview" element={<PreviewPage handlers={extraProps?.previewHandlers} />} />
-            <Route path="/settings" element={<SettingsPage />} />
+            <Route path="*" element={<NotFoundPage />} />
           </Route>
         </Routes>
       </MemoryRouter>
@@ -107,13 +106,11 @@ describe("AIdeo Frontend Application", () => {
     expect(screen.getByText(/What are we cutting today\?/i)).toBeInTheDocument();
     expect(screen.getByText("Recent videos")).toBeInTheDocument();
     expect(screen.getByText("Start Editing")).toBeInTheDocument();
-
-    await waitFor(() => {
-      expect(screen.getByText("Engine Ready")).toBeInTheDocument();
-    });
+    expect(screen.queryByText("Settings")).not.toBeInTheDocument();
+    expect(screen.queryByText("Engine Ready")).not.toBeInTheDocument();
   });
 
-  it("navigates between Dashboard, Editor, AI B-roll, and Settings pages", async () => {
+  it("navigates between Dashboard, Editor, and AI B-roll pages without Settings", async () => {
     renderWithRouter("/");
 
     fireEvent.click(screen.getByText("Start Editing"));
@@ -125,9 +122,6 @@ describe("AIdeo Frontend Application", () => {
     expect(screen.getByText("Fill in the picture")).toBeInTheDocument();
     expect(screen.getByText("Transcript")).toBeInTheDocument();
     expect(screen.getByText("Sequence")).toBeInTheDocument();
-
-    fireEvent.click(screen.getByText("Settings"));
-    expect(screen.getByText("Backend Services")).toBeInTheDocument();
   });
 
   it("handles video upload, effect settings, processing status, and preview/download", async () => {
@@ -237,7 +231,7 @@ describe("AIdeo Frontend Application", () => {
     expect(mockDl).toHaveBeenCalledWith("vid_out");
   });
 
-  it("stays visible and shows Backend Offline when health check fails or returns HTML", async () => {
+  it("stays visible when health check fails or returns HTML", async () => {
     vi.mocked(healthService.fetchBackendHealth).mockRejectedValue(
       new Error("VITE_API_BASE_URL is not configured.")
     );
@@ -246,7 +240,6 @@ describe("AIdeo Frontend Application", () => {
 
     renderWithRouter("/");
     await waitFor(() => {
-      expect(screen.getByText("Backend Offline")).toBeInTheDocument();
       expect(screen.getByText("Backend API Unreachable")).toBeInTheDocument();
     });
     expect(screen.getByText("Start Editing")).toBeInTheDocument();
@@ -499,65 +492,6 @@ describe("AIdeo Frontend Application", () => {
     expect(postSpy).toHaveBeenCalledWith("/api/uploads/multipart/abort", {
       object_key: "uploads/vid_m1/original.mp4",
       b2_upload_id: "b2_1",
-    });
-  });
-
-  it("displays Settings diagnostics, 1 GB limits, and Check Backend Health button", async () => {
-    renderWithRouter("/settings");
-
-    await waitFor(() => {
-      expect(screen.getByText("Online")).toBeInTheDocument();
-      expect(screen.getByText(/1 GB \(1,073,741,824 bytes\)/)).toBeInTheDocument();
-      expect(screen.getByText("7.1")).toBeInTheDocument();
-      expect(screen.getAllByText("Connected").length).toBeGreaterThanOrEqual(2);
-      expect(screen.getAllByText("Configured").length).toBeGreaterThanOrEqual(2);
-    });
-
-    fireEvent.click(screen.getByText("Check Backend Health"));
-    await waitFor(() => {
-      expect(healthService.fetchBackendHealth).toHaveBeenCalledWith(true);
-      expect(healthService.fetchLimitsConfig).toHaveBeenCalled();
-    });
-
-    fireEvent.click(screen.getByText("Reset Client Workspace State"));
-    expect(screen.getByText(/Cloud objects in Backblaze B2 remain untouched/i)).toBeInTheDocument();
-  });
-
-  it("distinguishes authentication_failed and bucket_inaccessible B2 diagnostics in Settings", async () => {
-    vi.mocked(healthService.fetchBackendHealth).mockResolvedValueOnce({
-      status: "ok",
-      app_name: "AIdeo API",
-      environment: "development",
-      checked_at: "2026-12-12T06:30:00Z",
-      services: {
-        storage_configured: true,
-        groq_configured: true,
-        pixabay_configured: true,
-        ffmpeg_available: true,
-      },
-      service_details: {
-        storage: {
-          status: "authentication_failed",
-          configured: true,
-          connected: false,
-          available: false,
-          message:
-            "Backblaze B2 credentials were detected, but authentication failed (InvalidAccessKeyId).",
-        },
-        groq: { status: "configured", configured: true, available: true, message: "Configured." },
-        pixabay: { status: "configured", configured: true, available: true, message: "Configured." },
-        ffmpeg: { status: "connected", configured: true, available: true, message: "Ready." },
-      },
-      limits: MOCK_LIMITS,
-      warnings: [],
-    });
-
-    renderWithRouter("/settings");
-
-    await waitFor(() => {
-      expect(screen.getByText("Auth Failed")).toBeInTheDocument();
-      expect(screen.getByText("Env Configured")).toBeInTheDocument();
-      expect(screen.getByText(/InvalidAccessKeyId/)).toBeInTheDocument();
     });
   });
 

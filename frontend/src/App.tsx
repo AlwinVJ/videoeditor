@@ -16,9 +16,6 @@ const BrollPage = lazy(() =>
 const PreviewPage = lazy(() =>
   import("@/pages/PreviewPage").then((m) => ({ default: m.PreviewPage }))
 );
-const SettingsPage = lazy(() =>
-  import("@/pages/SettingsPage").then((m) => ({ default: m.SettingsPage }))
-);
 const NotFoundPage = lazy(() =>
   import("@/pages/NotFoundPage").then((m) => ({ default: m.NotFoundPage }))
 );
@@ -88,14 +85,6 @@ export function App() {
               element={
                 <Suspense fallback={<PageLoader />}>
                   <ConnectedPreviewPage />
-                </Suspense>
-              }
-            />
-            <Route
-              path="/settings"
-              element={
-                <Suspense fallback={<PageLoader />}>
-                  <SettingsPage />
                 </Suspense>
               }
             />
