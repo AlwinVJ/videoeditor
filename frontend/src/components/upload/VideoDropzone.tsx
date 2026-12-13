@@ -129,11 +129,11 @@ export function VideoDropzone({
           handleFiles(e.dataTransfer.files);
         }}
         className={cn(
-          "flex cursor-pointer flex-col items-center justify-center rounded-xl border border-dashed text-center transition-all",
-          compact ? "px-4 py-5" : "px-4 py-7",
+          "flex cursor-pointer flex-col items-center justify-center rounded-xl border border-dashed text-center transition-colors",
+          compact ? "px-4 py-5" : "px-6 py-10",
           isDragging
-            ? "border-[#6D4AFF] bg-[#6D4AFF]/10"
-            : "border-[#2B2E45] bg-[#0E0F17] hover:border-[#464B70] hover:bg-[#12131E]",
+            ? "border-[#FF8847] bg-[#FF8847]/10"
+            : "border-[#332B25] bg-[#12100E] hover:border-[#FF8847]/60 hover:bg-[#171411]",
           disabled && "cursor-not-allowed opacity-55"
         )}
       >
@@ -148,31 +148,31 @@ export function VideoDropzone({
             e.target.value = "";
           }}
         />
-        <div className="mb-2.5 flex h-10 w-10 items-center justify-center rounded-full border border-[#25283D] bg-[#161826] text-[#9B82FF]">
+        <div className="mb-3 flex h-11 w-11 items-center justify-center rounded-full border border-[#29231F] bg-[#1A1613] text-[#FF8847]">
           <UploadCloud className="h-5 w-5" />
         </div>
-        <div className="text-sm font-medium text-[#E5E7EB]">{title}</div>
-        <div className="mt-1 text-xs text-[#7A7F99]">{subtitle}</div>
-        <span className="mt-3 inline-flex items-center rounded-md border border-[#2B2E45] bg-[#181A27] px-2.5 py-1 text-[11px] font-medium text-[#C4B5FD]">
+        <div className="text-sm font-medium text-[#F2EEE8]">{title}</div>
+        <div className="mt-1 text-xs text-[#8C8277]">{subtitle}</div>
+        <span className="mt-3.5 inline-flex items-center rounded-full border border-[#29231F] bg-[#1B1714] px-3.5 py-1 text-xs font-medium text-[#F2EEE8]">
           {buttonLabel}
         </span>
       </div>
 
       {validationError && (
-        <div className="flex items-start gap-2 rounded-lg border border-red-500/35 bg-red-500/10 px-3 py-2 text-xs text-red-400">
+        <div className="flex items-start gap-2 rounded-lg border border-red-500/35 bg-red-500/10 px-3 py-2 text-xs text-red-300">
           <AlertCircle className="mt-0.5 h-3.5 w-3.5 shrink-0" />
           <span>{validationError}</span>
         </div>
       )}
 
       {uploadProgress !== null && (
-        <div className="space-y-2 rounded-xl border border-[#25283D] bg-[#0E0F17] p-3">
+        <div className="space-y-2 rounded-xl border border-[#29231F] bg-[#141210] p-3.5">
           <div className="flex items-center justify-between gap-2 text-xs">
-            <span className="truncate font-medium text-[#C4B5FD]">
+            <span className="truncate font-medium text-[#F2EEE8]">
               {uploadStatusText || "Uploading directly to Backblaze B2..."}
             </span>
-            <div className="flex items-center gap-2">
-              <span className="font-mono text-[#9B82FF]">{uploadProgress}%</span>
+            <div className="flex items-center gap-2.5">
+              <span className="font-mono text-[#FF8847]">{uploadProgress}%</span>
               {onCancelUpload && (
                 <button
                   type="button"
@@ -181,7 +181,7 @@ export function VideoDropzone({
                     onCancelUpload();
                   }}
                   aria-label="Cancel upload"
-                  className="inline-flex items-center gap-1 rounded border border-[#2B2E45] bg-[#161826] px-1.5 py-0.5 text-[11px] font-medium text-[#CBD5E1] transition hover:border-red-500/40 hover:text-red-300"
+                  className="inline-flex items-center gap-1 rounded-full border border-[#29231F] bg-[#1B1714] px-2 py-0.5 text-[11px] font-medium text-[#D9D0C5] transition hover:border-red-500/40 hover:text-red-300"
                 >
                   <X className="h-3 w-3" />
                   Cancel
@@ -194,21 +194,25 @@ export function VideoDropzone({
       )}
 
       {selectedFile && (
-        <div className="flex items-center justify-between gap-3 rounded-xl border border-[#25283D] bg-[#181A27] px-3 py-2.5">
+        <div className="flex items-center justify-between gap-3 rounded-xl border border-[#29231F] bg-[#161310] px-3.5 py-2.5">
           <div className="flex min-w-0 items-center gap-2.5">
-            <div className="flex h-8 w-8 shrink-0 items-center justify-center rounded-lg bg-[#10B981]/15 text-[#10B981]">
-              {kind === "video" ? <FileVideo className="h-4 w-4" /> : <ImageIcon className="h-4 w-4" />}
+            <div className="flex h-8 w-8 shrink-0 items-center justify-center rounded-lg bg-[#34D399]/15 text-[#34D399]">
+              {kind === "video" ? (
+                <FileVideo className="h-4 w-4" />
+              ) : (
+                <ImageIcon className="h-4 w-4" />
+              )}
             </div>
             <div className="min-w-0">
               <div className="flex items-center gap-1.5">
-                <span className="truncate text-xs font-semibold text-white">
+                <span className="truncate text-xs font-semibold text-[#F2EEE8]">
                   {selectedFile.filename}
                 </span>
-                <CheckCircle2 className="h-3.5 w-3.5 shrink-0 text-[#10B981]" />
+                <CheckCircle2 className="h-3.5 w-3.5 shrink-0 text-[#34D399]" />
               </div>
-              <div className="text-[11px] text-[#8D91A5]">
+              <div className="font-mono text-[11px] text-[#8C8277]">
                 {formatFileSize(selectedFile.sizeBytes)}
-                {selectedFile.duration ? ` • ${formatDuration(selectedFile.duration)}` : ""}
+                {selectedFile.duration ? ` · ${formatDuration(selectedFile.duration)}` : ""}
               </div>
             </div>
           </div>
@@ -223,7 +227,7 @@ export function VideoDropzone({
                 onClear();
               }}
             >
-              <Trash2 className="h-4 w-4 text-[#8D91A5] hover:text-red-400" />
+              <Trash2 className="h-4 w-4 text-[#8C8277] hover:text-red-400" />
             </Button>
           )}
         </div>
