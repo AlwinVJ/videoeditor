@@ -26,6 +26,7 @@ export function PreviewPage({ handlers }: { handlers?: PreviewActionHandlers }) 
   const {
     sourceVideo,
     processedVideo,
+    brollTargetVideo,
     brollOutputVideo,
     previewMode,
     uploadProgress,
@@ -97,7 +98,7 @@ export function PreviewPage({ handlers }: { handlers?: PreviewActionHandlers }) 
             <Link to="/broll">
               <Button variant="secondary">Open AI B-roll</Button>
             </Link>
-            {sourceVideo && (
+            {(sourceVideo || brollTargetVideo) && (
               <Button
                 variant="danger"
                 disabled={isBusy || videoDeleting}
@@ -107,7 +108,7 @@ export function PreviewPage({ handlers }: { handlers?: PreviewActionHandlers }) 
                 }}
               >
                 <Trash2 className="h-4 w-4" />
-                Clear Video
+                {videoDeleting ? "Deleting..." : "Clear Video"}
               </Button>
             )}
           </div>
