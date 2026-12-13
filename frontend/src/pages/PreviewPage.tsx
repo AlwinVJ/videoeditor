@@ -1,27 +1,65 @@
 import { useState } from "react";
 import { Link } from "react-router-dom";
-import { ArrowLeft, Download, Film } from "lucide-react";
+import { ArrowLeft, Download, Film, Trash2 } from "lucide-react";
 import { Card } from "@/components/common/Card";
 import { Badge } from "@/components/common/Badge";
 import { Button } from "@/components/common/Button";
 import { StatusBanner } from "@/components/common/Alert";
+import { ConfirmDialog } from "@/components/common/ConfirmDialog";
 import { VideoPlayer } from "@/components/preview/VideoPlayer";
+import { useClearVideoWorkspace } from "@/hooks/useWorkflowHandlers";
 import { useAppStore } from "@/store/useAppStore";
 import { formatDuration, formatFileSize } from "@/utils/format";
 
 export interface PreviewActionHandlers {
   onDownloadVideo: (videoId: string) => Promise<void>;
   onRefreshPreviewUrls: () => Promise<void>;
+  onClearVideo?: () => Promise<void>;
 }
 
 export function PreviewPage({ handlers }: { handlers?: PreviewActionHandlers }) {
+  const { clearVideoWorkspace } = useClearVideoWorkspace();
   const [downloading, setDownloading] = useState(false);
   const [downloadError, setDownloadError] = useState<string | null>(null);
+  const [clearConfirmOpen, setClearConfirmOpen] = useState(false);
 
-  const { sourceVideo, processedVideo, brollOutputVideo, previewMode, setPreviewMode } =
-    useAppStore();
+  const {
+    sourceVideo,
+    processedVideo,
+    brollOutputVideo,
+    previewMode,
+    uploadProgress,
+    processingStatus,
+    brollComposeStatus,
+    videoDeleting,
+    videoDeleteError,
+    setPreviewMode,
+    setVideoDeletingState,
+  } = useAppStore();
 
   const activeProcessed = brollOutputVideo ?? processedVideo;
+  const isBusy =
+    uploadProgress !== null ||
+    processingStatus === "queued" ||
+    processingStatus === "processing" ||
+    brollComposeStatus === "queued" ||
+    brollComposeStatus === "processing";
+
+  const handleConfirmClear = async () => {
+    try {
+      if (handlers?.onClearVideo) {
+        await handlers.onClearVideo();
+      } else {
+        await clearVideoWorkspace();
+      }
+      setClearConfirmOpen(false);
+    } catch (err) {
+      const msg = err instanceof Error ? err.message : "Failed to delete video.";
+      if (!useAppStore.getState().videoDeleteError) {
+        setVideoDeletingState({ videoDeleteError: msg });
+      }
+    }
+  };
 
   const handleDownload = async () => {
     if (!activeProcessed || !handlers) return;
@@ -59,8 +97,32 @@ export function PreviewPage({ handlers }: { handlers?: PreviewActionHandlers }) 
             <Link to="/broll">
               <Button variant="secondary">Open AI B-roll</Button>
             </Link>
+            {sourceVideo && (
+              <Button
+                variant="danger"
+                disabled={isBusy || videoDeleting}
+                onClick={() => {
+                  setVideoDeletingState({ videoDeleteError: null });
+                  setClearConfirmOpen(true);
+                }}
+              >
+                <Trash2 className="h-4 w-4" />
+                Clear Video
+              </Button>
+            )}
           </div>
         </Card>
+
+        <ConfirmDialog
+          open={clearConfirmOpen}
+          confirming={videoDeleting}
+          errorMessage={videoDeleteError}
+          onCancel={() => {
+            setVideoDeletingState({ videoDeleteError: null });
+            setClearConfirmOpen(false);
+          }}
+          onConfirm={handleConfirmClear}
+        />
       </div>
     );
   }
@@ -199,12 +261,39 @@ export function PreviewPage({ handlers }: { handlers?: PreviewActionHandlers }) 
               AI B-roll
             </Button>
           </Link>
-          <Button variant="primary" disabled={downloading} onClick={handleDownload}>
+          <Button
+            variant="danger"
+            size="sm"
+            disabled={isBusy || videoDeleting || downloading}
+            onClick={() => {
+              setVideoDeletingState({ videoDeleteError: null });
+              setClearConfirmOpen(true);
+            }}
+          >
+            <Trash2 className="h-3.5 w-3.5" />
+            {videoDeleting ? "Deleting..." : "Clear Video"}
+          </Button>
+          <Button
+            variant="primary"
+            disabled={downloading || videoDeleting}
+            onClick={handleDownload}
+          >
             <Download className="h-4 w-4" />
             {downloading ? "Generating URL..." : "Download Video"}
           </Button>
         </div>
       </Card>
+
+      <ConfirmDialog
+        open={clearConfirmOpen}
+        confirming={videoDeleting}
+        errorMessage={videoDeleteError}
+        onCancel={() => {
+          setVideoDeletingState({ videoDeleteError: null });
+          setClearConfirmOpen(false);
+        }}
+        onConfirm={handleConfirmClear}
+      />
     </div>
   );
 }

@@ -5,9 +5,11 @@ import { Card } from "@/components/common/Card";
 import { Badge, ProgressBar } from "@/components/common/Badge";
 import { Button } from "@/components/common/Button";
 import { StatusBanner } from "@/components/common/Alert";
+import { ConfirmDialog } from "@/components/common/ConfirmDialog";
 import { VideoDropzone } from "@/components/upload/VideoDropzone";
 import { EffectControls } from "@/components/editor/EffectControls";
 import { VideoPlayer } from "@/components/preview/VideoPlayer";
+import { useClearVideoWorkspace } from "@/hooks/useWorkflowHandlers";
 import { useAppStore } from "@/store/useAppStore";
 import { formatDuration, formatFileSize, formatUploadLimitLabel } from "@/utils/format";
 
@@ -19,6 +21,7 @@ export interface EditorActionHandlers {
   onRetryProcessUpload?: () => Promise<void>;
   onDownloadProcessed: () => Promise<void>;
   onRefreshVideoUrls: () => Promise<void>;
+  onClearVideo?: () => Promise<void>;
 }
 
 const EFFECT_LABELS: Record<string, string> = {
@@ -30,9 +33,11 @@ const EFFECT_LABELS: Record<string, string> = {
 
 export function EditorPage({ handlers }: { handlers?: EditorActionHandlers }) {
   const navigate = useNavigate();
+  const { clearVideoWorkspace } = useClearVideoWorkspace();
   const [bgUploadProgress, setBgUploadProgress] = useState<number | null>(null);
   const [localError, setLocalError] = useState<string | null>(null);
   const [downloading, setDownloading] = useState(false);
+  const [clearConfirmOpen, setClearConfirmOpen] = useState(false);
 
   const {
     backendHealth,
@@ -51,11 +56,14 @@ export function EditorPage({ handlers }: { handlers?: EditorActionHandlers }) {
     processingMessage,
     processingError,
     processingUploadRetryable,
-    setSourceVideo,
+    settingsChangedSinceProcess,
+    videoDeleting,
+    videoDeleteError,
     setBackgroundImage,
     setEffect,
     setBlurLevel,
     setPreviewMode,
+    setVideoDeletingState,
     transferProcessedToBroll,
   } = useAppStore();
 
@@ -63,7 +71,16 @@ export function EditorPage({ handlers }: { handlers?: EditorActionHandlers }) {
   const maxUploadMb = activeLimits?.max_upload_size_mb ?? 1024;
   const maxUploadBytes = activeLimits?.max_upload_size_bytes ?? maxUploadMb * 1024 * 1024;
   const maxUploadLabel = formatUploadLimitLabel(maxUploadMb, activeLimits?.max_upload_size_display);
+  const isUploading = uploadProgress !== null;
   const isBusy = processingStatus === "queued" || processingStatus === "processing";
+  const isCompleted = processingStatus === "completed";
+  const canProcess =
+    Boolean(sourceVideo) &&
+    !isUploading &&
+    !isBusy &&
+    !isCompleted &&
+    !videoDeleting &&
+    !(effect === "replace" && !backgroundImage);
 
   const handleVideoSelected = async (file: File) => {
     setLocalError(null);
@@ -109,8 +126,26 @@ export function EditorPage({ handlers }: { handlers?: EditorActionHandlers }) {
 
   const handleResetEditor = () => {
     setLocalError(null);
-    setSourceVideo(null);
+    setEffect("blur");
+    setBlurLevel("medium");
     setBackgroundImage(null);
+  };
+
+  const handleConfirmClearVideo = async () => {
+    setLocalError(null);
+    try {
+      if (handlers?.onClearVideo) {
+        await handlers.onClearVideo();
+      } else {
+        await clearVideoWorkspace();
+      }
+      setClearConfirmOpen(false);
+    } catch (err) {
+      const msg = err instanceof Error ? err.message : "Failed to delete video.";
+      if (!useAppStore.getState().videoDeleteError) {
+        setVideoDeletingState({ videoDeleteError: msg });
+      }
+    }
   };
 
   const handleContinueToBroll = () => {
@@ -178,7 +213,10 @@ export function EditorPage({ handlers }: { handlers?: EditorActionHandlers }) {
                     : null
                 }
                 onFileSelected={handleVideoSelected}
-                onClear={() => setSourceVideo(null)}
+                onClear={() => {
+                  setVideoDeletingState({ videoDeleteError: null });
+                  setClearConfirmOpen(true);
+                }}
               />
             </div>
 
@@ -288,7 +326,23 @@ export function EditorPage({ handlers }: { handlers?: EditorActionHandlers }) {
               </span>
             </div>
 
-            {(isBusy || processingStatus === "completed" || processingStatus === "failed") && (
+            {!sourceVideo && !isUploading && processingStatus === "idle" && (
+              <StatusBanner
+                variant="info"
+                title="Upload a video to get started."
+                description="Once your video finishes uploading to Backblaze B2, you can configure effects and start processing."
+              />
+            )}
+
+            {sourceVideo && settingsChangedSinceProcess && processingStatus === "idle" && (
+              <StatusBanner
+                variant="info"
+                title="Edit settings changed"
+                description="Your previous output no longer reflects the active settings. Click Process Video to reprocess."
+              />
+            )}
+
+            {(isBusy || isCompleted || processingStatus === "failed") && (
               <div className="space-y-2.5">
                 <ProgressBar value={processingProgress} />
 
@@ -305,7 +359,7 @@ export function EditorPage({ handlers }: { handlers?: EditorActionHandlers }) {
                     description={processingMessage}
                   />
                 )}
-                {processingStatus === "completed" && (
+                {isCompleted && (
                   <StatusBanner
                     variant="success"
                     title="Processing complete!"
@@ -369,7 +423,7 @@ export function EditorPage({ handlers }: { handlers?: EditorActionHandlers }) {
               <div className="ml-auto flex items-center gap-2.5">
                 <Button
                   variant="secondary"
-                  disabled={!sourceVideo || isBusy}
+                  disabled={!sourceVideo || isBusy || isUploading || videoDeleting}
                   onClick={handleResetEditor}
                 >
                   <RotateCcw className="h-3.5 w-3.5" />
@@ -377,10 +431,18 @@ export function EditorPage({ handlers }: { handlers?: EditorActionHandlers }) {
                 </Button>
                 <Button
                   variant="primary"
-                  disabled={!sourceVideo || isBusy || (effect === "replace" && !backgroundImage)}
+                  disabled={!canProcess}
                   onClick={handleProcessClick}
                 >
-                  {isBusy ? "Processing..." : "Process Video"}
+                  {isUploading
+                    ? "Uploading Video..."
+                    : isBusy
+                      ? processingStage === "uploading"
+                        ? "Uploading Output..."
+                        : "Processing..."
+                      : isCompleted
+                        ? "Processed"
+                        : "Process Video"}
                   <ArrowRight className="h-4 w-4" />
                 </Button>
               </div>
@@ -388,6 +450,17 @@ export function EditorPage({ handlers }: { handlers?: EditorActionHandlers }) {
           </Card>
         </div>
       </div>
+
+      <ConfirmDialog
+        open={clearConfirmOpen}
+        confirming={videoDeleting}
+        errorMessage={videoDeleteError}
+        onCancel={() => {
+          setVideoDeletingState({ videoDeleteError: null });
+          setClearConfirmOpen(false);
+        }}
+        onConfirm={handleConfirmClearVideo}
+      />
     </div>
   );
 }

@@ -12,9 +12,14 @@ import {
   Settings,
   Sparkles,
   Sun,
+  Trash2,
   X,
 } from "lucide-react";
+import { Button } from "@/components/common/Button";
+import { StatusBanner } from "@/components/common/Alert";
+import { ConfirmDialog } from "@/components/common/ConfirmDialog";
 import { ErrorBoundary } from "@/components/common/ErrorBoundary";
+import { useClearVideoWorkspace } from "@/hooks/useWorkflowHandlers";
 import {
   diagnoseBackendConnectionError,
   fetchBackendHealth,
@@ -33,28 +38,50 @@ const NAV_ITEMS = [
 
 export function AppLayout() {
   const [mobileOpen, setMobileOpen] = useState(false);
+  const [clearConfirmOpen, setClearConfirmOpen] = useState(false);
   const [healthLoading, setHealthLoading] = useState(true);
   const [contrastMode, setContrastMode] = useState<"obsidian" | "slate">("obsidian");
   const location = useLocation();
+  const { clearVideoWorkspace } = useClearVideoWorkspace();
   const {
     backendHealth,
     backendHealthError,
     setBackendHealth,
     setLimitsConfig,
+    sourceVideo,
+    processedVideo,
+    brollTargetVideo,
+    brollOutputVideo,
+    uploadProgress,
     processingStatus,
     processingProgress,
     brollTranscriptionStatus,
     brollComposeStatus,
+    videoDeleting,
+    videoDeleteError,
+    workspaceNotice,
+    setVideoDeletingState,
+    clearWorkspaceNotice,
   } = useAppStore(
     useShallow((s) => ({
       backendHealth: s.backendHealth,
       backendHealthError: s.backendHealthError,
       setBackendHealth: s.setBackendHealth,
       setLimitsConfig: s.setLimitsConfig,
+      sourceVideo: s.sourceVideo,
+      processedVideo: s.processedVideo,
+      brollTargetVideo: s.brollTargetVideo,
+      brollOutputVideo: s.brollOutputVideo,
+      uploadProgress: s.uploadProgress,
       processingStatus: s.processingStatus,
       processingProgress: s.processingProgress,
       brollTranscriptionStatus: s.brollTranscriptionStatus,
       brollComposeStatus: s.brollComposeStatus,
+      videoDeleting: s.videoDeleting,
+      videoDeleteError: s.videoDeleteError,
+      workspaceNotice: s.workspaceNotice,
+      setVideoDeletingState: s.setVideoDeletingState,
+      clearWorkspaceNotice: s.clearWorkspaceNotice,
     }))
   );
 
@@ -131,7 +158,24 @@ export function AppLayout() {
     processingStatus === "processing" ||
     processingStatus === "queued" ||
     brollTranscriptionStatus === "processing" ||
-    brollComposeStatus === "processing";
+    brollTranscriptionStatus === "queued" ||
+    brollComposeStatus === "processing" ||
+    brollComposeStatus === "queued";
+
+  const activeWorkspaceVideo =
+    sourceVideo ?? processedVideo ?? brollOutputVideo ?? brollTargetVideo;
+  const hasWorkspaceVideo = Boolean(activeWorkspaceVideo);
+  const canClearWorkspace =
+    hasWorkspaceVideo && !isAnyProcessing && uploadProgress === null && !videoDeleting;
+
+  const handleConfirmClearWorkspace = async () => {
+    try {
+      await clearVideoWorkspace();
+      setClearConfirmOpen(false);
+    } catch {
+      // Error surfaced via store videoDeleteError inside ConfirmDialog
+    }
+  };
 
   const sidebarContent = (
     <div className="flex h-full flex-col justify-between px-4 py-5">
@@ -179,6 +223,29 @@ export function AppLayout() {
             );
           })}
         </nav>
+
+        {hasWorkspaceVideo && (
+          <div className="border-t border-[#1E202E] pt-4 space-y-2">
+            <div className="px-1.5 text-[10px] font-semibold uppercase tracking-wider text-[#6B7088]">
+              Workspace Media
+            </div>
+            <Button
+              variant="danger"
+              size="sm"
+              className="w-full"
+              disabled={!canClearWorkspace}
+              aria-label="Clear Video"
+              title={activeWorkspaceVideo?.filename}
+              onClick={() => {
+                setVideoDeletingState({ videoDeleteError: null });
+                setClearConfirmOpen(true);
+              }}
+            >
+              <Trash2 className="h-3.5 w-3.5" />
+              {videoDeleting ? "Deleting..." : "Clear Video"}
+            </Button>
+          </div>
+        )}
       </div>
 
       {/* Bottom Studio Card + Status + Contrast Toggle */}
@@ -321,13 +388,37 @@ export function AppLayout() {
         </div>
 
         <main className="min-w-0 flex-1 px-4 py-5 sm:px-8 lg:px-10 lg:pb-10 lg:pt-3">
-          <div className="mx-auto max-w-6xl">
+          <div className="mx-auto max-w-6xl space-y-4">
+            {workspaceNotice && (
+              <div className="relative">
+                <StatusBanner variant="success" title={workspaceNotice} />
+                <button
+                  type="button"
+                  aria-label="Dismiss notification"
+                  onClick={clearWorkspaceNotice}
+                  className="absolute right-3 top-2.5 rounded p-1 text-[#9EA3B8] hover:text-white"
+                >
+                  <X className="h-3.5 w-3.5" />
+                </button>
+              </div>
+            )}
             <ErrorBoundary fallbackTitle="Workspace Rendering Error">
               <Outlet />
             </ErrorBoundary>
           </div>
         </main>
       </div>
+
+      <ConfirmDialog
+        open={clearConfirmOpen}
+        confirming={videoDeleting}
+        errorMessage={videoDeleteError}
+        onCancel={() => {
+          setVideoDeletingState({ videoDeleteError: null });
+          setClearConfirmOpen(false);
+        }}
+        onConfirm={handleConfirmClearWorkspace}
+      />
     </div>
   );
 }
