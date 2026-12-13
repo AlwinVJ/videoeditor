@@ -119,6 +119,7 @@ videoeditor/
 │   │   └── video_service.py
 │   ├── temp/
 │   ├── tests/
+│   ├── .dockerignore
 │   ├── .env.example
 │   ├── Dockerfile
 │   ├── main.py
@@ -144,8 +145,11 @@ videoeditor/
 │   │   ├── utils/
 │   │   ├── App.tsx
 │   │   └── main.tsx
+│   ├── .dockerignore
 │   ├── .env.example
+│   ├── Dockerfile
 │   ├── index.html
+│   ├── nginx.conf
 │   ├── package.json
 │   ├── tsconfig.json
 │   ├── vercel.json
@@ -154,7 +158,9 @@ videoeditor/
 ├── docs/
 │   ├── backblaze-b2-setup.md
 │   └── deployment.md
+├── .dockerignore
 ├── .gitignore
+├── docker-compose.yml
 ├── README.md
 └── render.yaml
 ```
@@ -310,7 +316,81 @@ npm run build
 
 ---
 
-## 15. Vercel Deployment
+## 15. Dockerized Local Development (Docker Compose)
+
+Run both the Nginx-served React frontend and the FastAPI + MediaPipe + FFmpeg backend locally using Docker Compose while keeping `render.yaml` and `frontend/vercel.json` production workflows intact.
+
+### Prerequisites
+- **Docker Desktop** (or Docker Engine + Docker Compose v2) running on Windows, macOS, or Linux.
+- A configured `backend/.env` file with your Backblaze B2, Groq, and Pixabay credentials (never baked into Docker images).
+
+### Configure Environment Variables (`backend/.env`)
+In Windows PowerShell from the repository root:
+
+```powershell
+Copy-Item backend\.env.example backend\.env
+```
+
+Edit `backend/.env` and set real values for:
+- `B2_ENDPOINT_URL`, `B2_REGION`, `B2_BUCKET_NAME`, `B2_ACCESS_KEY_ID`, `B2_SECRET_ACCESS_KEY`
+- `GROQ_API_KEY`, `PIXABAY_API_KEY`
+- `FRONTEND_ORIGIN=http://localhost:5173` (or comma-separated origins if testing custom ports)
+
+Optional build/host overrides in your shell:
+- `VITE_API_BASE_URL` (build-time arg for `frontend`, defaults to `http://localhost:8000`)
+- `FRONTEND_PORT` (host port mapped to Nginx port `80`, defaults to `5173`)
+
+### Common PowerShell Commands
+
+```powershell
+# Start both containers (build images and wait until healthy)
+docker compose up --build
+
+# Or start in the background
+docker compose up --build -d
+
+# Stop and remove containers + compose network
+docker compose down
+
+# View live logs (all services, backend only, or frontend only)
+docker compose logs -f
+docker compose logs -f backend
+docker compose logs -f frontend
+
+# Rebuild a single service without rebuilding both
+docker compose up -d --build backend
+docker compose up -d --build frontend
+
+# Restart an individual service
+docker compose restart backend
+docker compose restart frontend
+
+# Enter the running backend container shell (runs as non-root user "aideo")
+docker compose exec backend sh
+
+# Check container status, health checks, and API readiness
+docker compose ps
+Invoke-RestMethod -Uri "http://localhost:8000/api/health"
+
+# Safely remove this project's Compose containers and project-built images only
+docker compose down --rmi local
+```
+
+### Browser-to-Container Networking vs. Container Networking
+- **Browser -> Frontend (`http://localhost:5173`):** Nginx serves the compiled Vite SPA on port `80` inside the `aideo-frontend` container, mapped to host port `5173`, with fallback routing to `/index.html` for React Router paths.
+- **Browser -> Backend (`http://localhost:8000`):** Because the React app runs in your host browser rather than inside Docker, it cannot resolve the internal Docker DNS hostname `backend`. `VITE_API_BASE_URL` must remain a host-reachable URL (`http://localhost:8000`) embedded during the frontend Docker build.
+- **Browser -> Backblaze B2:** Large video uploads and playback still stream directly between the browser and Backblaze B2 using short-lived presigned URLs. Temporary backend job files live ephemerally inside `/app/temp` and are cleaned automatically after each job and on container shutdown.
+- **Docker Compose vs. Render / Vercel Production:** Docker Compose is strictly for unified local containerized testing. In production, Render builds `backend/Dockerfile` directly via `render.yaml` (injecting dynamic `PORT` and running `/api/health`), while Vercel builds `frontend/` natively via `frontend/vercel.json` with `VITE_API_BASE_URL` pointing to Render.
+
+### Troubleshooting
+- **Port `5173` or `8000` already in use:** Stop local `uvicorn` / `vite` processes before running `docker compose up`, or override the host port (`$env:FRONTEND_PORT=5174; docker compose up --build`).
+- **Frontend connects to the wrong API URL:** `VITE_API_BASE_URL` is compiled into static assets at build time. Rebuild the frontend image after changing it (`docker compose up -d --build frontend`).
+- **B2 / Groq / Pixabay reported unconfigured in `/api/health`:** Confirm `backend/.env` exists, contains real non-placeholder values, and restart the backend (`docker compose restart backend`).
+- **Browser direct uploads fail in B2:** Ensure Backblaze B2 bucket CORS allows `http://localhost:5173` (and exposes `ETag`).
+
+---
+
+## 16. Vercel Deployment
 
 1. Create a Vercel project connected to this repository with **Root Directory** set to `frontend`.
 2. `frontend/vercel.json` automatically configures Vite builds and SPA route rewrites.
@@ -318,7 +398,7 @@ npm run build
 
 ---
 
-## 16. Render Deployment
+## 17. Render Deployment
 
 1. Deploy via Blueprint (`render.yaml`) or create a Render Web Service with **Root Directory** set to `backend`.
 2. Set `APP_ENV=production`, `FRONTEND_ORIGIN` (your Vercel origin), and all `B2_*`, `GROQ_API_KEY`, `PIXABAY_API_KEY` environment variables in Render.
@@ -327,7 +407,7 @@ npm run build
 
 ---
 
-## 17. Known Limitations
+## 18. Known Limitations
 
 - **Render Free Tier Ephemerality & Spin-Down:** Render free web services spin down after inactivity (causing 30–60s cold starts) and lose in-memory `VideoService` / `ProcessingService` dictionaries upon restart or redeploy.
 - **No Persistent Job Queue Yet:** Background jobs execute via a bounded in-process `ThreadPoolExecutor` (`MAX_CONCURRENT_JOBS`) rather than a durable external worker queue.
@@ -336,7 +416,7 @@ npm run build
 
 ---
 
-## 18. Future Improvements
+## 19. Future Improvements
 
 - Persist video metadata and job history in PostgreSQL (e.g., Neon / Supabase / Render Postgres).
 - Offload long-running FFmpeg and MediaPipe jobs to Redis + Celery/RQ background workers for durable retries across restarts.
