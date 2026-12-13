@@ -1,5 +1,15 @@
 import { memo, useState } from "react";
-import { Check, ChevronDown, ChevronUp, Clock, Play, User } from "lucide-react";
+import {
+  Check,
+  ChevronDown,
+  ChevronUp,
+  Clock,
+  Film,
+  Image as ImageIcon,
+  Play,
+  Plus,
+  User,
+} from "lucide-react";
 import { Badge } from "@/components/common/Badge";
 import { Button } from "@/components/common/Button";
 import type { StockClip } from "@/types/api";
@@ -15,6 +25,9 @@ interface StockClipCardProps {
   isSelected: boolean;
   totalVideoDuration: number;
   onToggleSelect: (clip: StockClip) => void;
+  onAddToSequence?: (clip: StockClip) => void;
+  onUseAsIntro?: (clip: StockClip) => void;
+  onUseAsOutro?: (clip: StockClip) => void;
 }
 
 export const StockClipCard = memo(function StockClipCard({
@@ -23,10 +36,14 @@ export const StockClipCard = memo(function StockClipCard({
   isSelected,
   totalVideoDuration,
   onToggleSelect,
+  onAddToSequence,
+  onUseAsIntro,
+  onUseAsOutro,
 }: StockClipCardProps) {
   const [previewOpen, setPreviewOpen] = useState(false);
   const placement = clip.suggested_placement;
   const isManual = clip.source_type === "manual";
+  const isImage = clip.media_type === "image";
 
   const color = placement ? getSegmentColor(placement.segment_index) : getSegmentColor(index);
   const timelinePct =
@@ -43,20 +60,27 @@ export const StockClipCard = memo(function StockClipCard({
       }`}
     >
       <div>
-        {/* Thumbnail Header matching Reference Image 2 clip cards */}
+        {/* Thumbnail Header */}
         {clip.thumbnail_url && (
           <div className="relative h-32 w-full overflow-hidden bg-[#14151F]">
             <img
               src={clip.thumbnail_url}
-              alt={clip.keyword || "Stock footage thumbnail"}
+              alt={clip.keyword || (isImage ? "Stock image thumbnail" : "Stock footage thumbnail")}
               loading="lazy"
               className="h-full w-full object-cover"
             />
-            <span className="absolute left-2 top-2 rounded bg-black/75 px-1.5 py-0.5 font-mono text-[10px] font-medium text-white">
-              {clip.resolution || "HD"}
+            <span className="absolute left-2 top-2 flex items-center gap-1 rounded bg-black/75 px-1.5 py-0.5 font-mono text-[10px] font-medium text-white">
+              {isImage ? (
+                <ImageIcon className="h-2.5 w-2.5 text-[#34D399]" />
+              ) : (
+                <Film className="h-2.5 w-2.5 text-[#9B82FF]" />
+              )}
+              {clip.resolution || (isImage ? "Image" : "HD")}
             </span>
-            <span className="absolute bottom-2 right-2 rounded bg-black/80 px-1.5 py-0.5 font-mono text-[10px] font-semibold text-white">
-              {clip.duration_formatted || formatDuration(clip.duration)}
+            <span className="absolute bottom-2 right-2 rounded bg-black/80 px-1.5 py-0.5 font-mono text-[10px] font-semibold uppercase text-white">
+              {isImage
+                ? clip.orientation || "Image"
+                : clip.duration_formatted || formatDuration(clip.duration)}
             </span>
             {isSelected && (
               <span
@@ -78,15 +102,20 @@ export const StockClipCard = memo(function StockClipCard({
             >
               #{index + 1} {clip.keyword}
             </span>
-            <Badge variant={isManual ? "cyan" : "violet"}>
-              {isManual ? "MANUAL" : "AI SUGGESTED"}
-            </Badge>
+            <div className="flex items-center gap-1">
+              <Badge variant={isImage ? "emerald" : "neutral"}>
+                {isImage ? "IMAGE" : "VIDEO"}
+              </Badge>
+              <Badge variant={isManual ? "cyan" : "violet"}>
+                {isManual ? "MANUAL" : "AI"}
+              </Badge>
+            </div>
           </div>
 
           <div className="flex items-center gap-1 text-[11px] text-[#7A7F99]">
             <User className="h-3 w-3 shrink-0" />
             <span className="truncate">
-              {clip.user || "Pixabay"} • #{clip.id}
+              {clip.attribution || (clip.user ? `Pixabay • ${clip.user}` : "Pixabay")} • #{clip.id}
             </span>
           </div>
 
@@ -117,7 +146,7 @@ export const StockClipCard = memo(function StockClipCard({
             </div>
           ) : (
             <div className="truncate text-[11px] text-[#7A7F99]" title={clip.tags}>
-              {clip.tags || "Custom timeline placement in Step 4"}
+              {clip.tags || "Add to Mixed-Media Sequence or Cutaways below"}
             </div>
           )}
         </div>
@@ -132,31 +161,85 @@ export const StockClipCard = memo(function StockClipCard({
               className="flex w-full items-center justify-between rounded-lg border border-[#23263B] bg-[#14151F] px-2.5 py-1.5 text-[11px] font-medium text-[#D1D5DB] hover:border-[#393D5C]"
             >
               <span className="flex items-center gap-1.5">
-                <Play className="h-3 w-3 text-[#9B82FF]" />
-                Preview Clip
+                {isImage ? (
+                  <ImageIcon className="h-3 w-3 text-[#34D399]" />
+                ) : (
+                  <Play className="h-3 w-3 text-[#9B82FF]" />
+                )}
+                {isImage ? "Preview Image" : "Preview Clip"}
               </span>
               {previewOpen ? <ChevronUp className="h-3 w-3" /> : <ChevronDown className="h-3 w-3" />}
             </button>
-            {previewOpen && (
-              <video
-                src={clip.preview_url}
-                controls
-                preload="metadata"
-                className="mt-2 aspect-video w-full rounded-lg border border-[#222436] bg-black"
-              />
-            )}
+            {previewOpen &&
+              (isImage ? (
+                <img
+                  src={clip.preview_url}
+                  alt={clip.keyword || "Stock image preview"}
+                  onError={(e) => {
+                    if (clip.thumbnail_url && e.currentTarget.src !== clip.thumbnail_url) {
+                      e.currentTarget.src = clip.thumbnail_url;
+                    }
+                  }}
+                  className="mt-2 max-h-48 w-full rounded-lg border border-[#222436] bg-black object-contain"
+                />
+              ) : (
+                <video
+                  src={clip.preview_url}
+                  controls
+                  preload="metadata"
+                  className="mt-2 aspect-video w-full rounded-lg border border-[#222436] bg-black"
+                />
+              ))}
           </div>
         )}
 
-        <Button
-          variant={isSelected ? "primary" : "secondary"}
-          size="sm"
-          className="w-full"
-          onClick={() => onToggleSelect(clip)}
-        >
-          {isSelected && <Check className="h-3.5 w-3.5" />}
-          {isSelected ? "Selected for B-roll" : "Select Clip"}
-        </Button>
+        <div className="flex gap-1.5">
+          <Button
+            variant={isSelected ? "primary" : "secondary"}
+            size="sm"
+            className="flex-1"
+            onClick={() => onToggleSelect(clip)}
+          >
+            {isSelected && <Check className="h-3.5 w-3.5" />}
+            {isSelected ? "Selected for B-roll" : "Select Clip"}
+          </Button>
+          {onAddToSequence && (
+            <Button
+              variant="outline"
+              size="sm"
+              title="Add to Mixed-Media Sequence"
+              onClick={() => onAddToSequence(clip)}
+            >
+              <Plus className="h-3.5 w-3.5 text-[#34D399]" />
+              Sequence
+            </Button>
+          )}
+        </div>
+
+        {isImage && (onUseAsIntro || onUseAsOutro) && (
+          <div className="grid grid-cols-2 gap-1.5">
+            {onUseAsIntro && (
+              <Button
+                variant="ghost"
+                size="sm"
+                className="border border-[#23263B] text-[11px]"
+                onClick={() => onUseAsIntro(clip)}
+              >
+                Use as Intro
+              </Button>
+            )}
+            {onUseAsOutro && (
+              <Button
+                variant="ghost"
+                size="sm"
+                className="border border-[#23263B] text-[11px]"
+                onClick={() => onUseAsOutro(clip)}
+              >
+                Use as Outro
+              </Button>
+            )}
+          </div>
+        )}
       </div>
     </div>
   );

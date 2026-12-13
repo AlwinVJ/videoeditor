@@ -2,6 +2,9 @@ import { apiClient, extractApiErrorMessage } from "@/services/apiClient";
 import type {
   BrollJobStatusResponse,
   CalculatedPlacement,
+  MediaTypeFilter,
+  MixedMediaTimelineRequest,
+  NormalizedTimelineResponse,
   StockClip,
   TranscriptSegment,
 } from "@/types/api";
@@ -44,6 +47,7 @@ export async function searchSuggestedStock(params: {
   transcript?: TranscriptSegment[] | null;
   video_duration: number;
   max_results?: number;
+  media_type?: MediaTypeFilter;
 }): Promise<StockClip[]> {
   try {
     const { data } = await apiClient.post<{ clips: StockClip[]; total: number }>(
@@ -61,6 +65,8 @@ export async function searchManualStock(params: {
   transcript?: TranscriptSegment[] | null;
   video_duration: number;
   per_page?: number;
+  page?: number;
+  media_type?: MediaTypeFilter;
 }): Promise<StockClip[]> {
   try {
     const { data } = await apiClient.post<{ clips: StockClip[]; total: number }>(
@@ -70,6 +76,24 @@ export async function searchManualStock(params: {
     return data.clips;
   } catch (err) {
     throw new Error(extractApiErrorMessage(err, "Manual stock search failed."));
+  }
+}
+
+export async function searchStockMedia(params: {
+  query: string;
+  media_type?: MediaTypeFilter;
+  page?: number;
+  per_page?: number;
+  video_duration?: number;
+}): Promise<StockClip[]> {
+  try {
+    const { data } = await apiClient.get<{ clips: StockClip[]; total: number }>(
+      "/api/broll/search",
+      { params }
+    );
+    return data.clips;
+  } catch (err) {
+    throw new Error(extractApiErrorMessage(err, "Stock media search failed."));
   }
 }
 
@@ -112,5 +136,33 @@ export async function retryBrollUpload(jobId: string): Promise<BrollJobStatusRes
     return data;
   } catch (err) {
     throw new Error(extractApiErrorMessage(err, "Failed to retry B-roll cloud upload."));
+  }
+}
+
+export async function validateMixedMediaTimeline(
+  payload: MixedMediaTimelineRequest
+): Promise<NormalizedTimelineResponse> {
+  try {
+    const { data } = await apiClient.post<NormalizedTimelineResponse>(
+      "/api/broll/timeline",
+      payload
+    );
+    return data;
+  } catch (err) {
+    throw new Error(extractApiErrorMessage(err, "Timeline validation failed."));
+  }
+}
+
+export async function startMixedMediaProcess(
+  payload: MixedMediaTimelineRequest
+): Promise<BrollJobStatusResponse> {
+  try {
+    const { data } = await apiClient.post<BrollJobStatusResponse>(
+      "/api/broll/process",
+      payload
+    );
+    return data;
+  } catch (err) {
+    throw new Error(extractApiErrorMessage(err, "Failed to start mixed-media rendering."));
   }
 }

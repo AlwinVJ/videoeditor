@@ -191,22 +191,89 @@ export interface TimelinePlacementPreview {
   width_pct: number;
 }
 
+export type MediaTypeFilter = "all" | "video" | "image";
+export type SegmentType =
+  | "original_video"
+  | "stock_video"
+  | "stock_image"
+  | "intro_card"
+  | "thank_you_card";
+export type FitMode = "cover" | "contain";
+export type TransitionType = "none" | "fade";
+
 export interface StockClip {
   id: number | string;
+  media_type?: "video" | "image";
   tags: string;
   duration: number;
   duration_formatted: string;
   width: number;
   height: number;
   resolution: string;
+  orientation?: string | null;
   thumbnail_url: string;
   preview_url: string;
   download_url: string;
   page_url: string;
   user: string;
+  provider?: string;
+  attribution?: string | null;
   keyword: string;
   source_type: "suggested" | "manual";
   suggested_placement?: TimelinePlacementPreview | null;
+}
+
+export interface TimelineSegment {
+  segment_id: string;
+  segment_type: SegmentType;
+  order: number;
+  source_asset_id?: string | null;
+  source_url?: string | null;
+  thumbnail_url?: string | null;
+  title?: string | null;
+  subtitle?: string | null;
+  start_time: number;
+  duration: number;
+  timeline_start?: number;
+  timeline_end?: number;
+  width?: number | null;
+  height?: number | null;
+  aspect_ratio?: string | null;
+  fit_mode: FitMode;
+  transition: TransitionType;
+  provider?: string | null;
+  attribution?: string | null;
+  keyword?: string | null;
+  background_color?: string;
+}
+
+export interface TitleCardConfig {
+  enabled: boolean;
+  title: string;
+  subtitle: string;
+  duration: number;
+  image_url?: string | null;
+  image_id?: string | null;
+  thumbnail_url?: string | null;
+  fit_mode: FitMode;
+  background_color: string;
+  attribution?: string | null;
+  transition?: TransitionType;
+}
+
+export interface MixedMediaTimelineRequest {
+  video_id: string;
+  segments: TimelineSegment[];
+  intro?: TitleCardConfig | null;
+  outro?: TitleCardConfig | null;
+  preserve_original_audio?: boolean;
+}
+
+export interface NormalizedTimelineResponse {
+  video_id: string;
+  segments: TimelineSegment[];
+  total_duration: number;
+  segment_count: number;
 }
 
 export interface CalculatedPlacement {
