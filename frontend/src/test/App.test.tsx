@@ -12,10 +12,10 @@ import { AboutPage } from "@/pages/AboutPage";
 import { ErrorBoundary } from "@/components/common/ErrorBoundary";
 import { NotFoundPage } from "@/pages/NotFoundPage";
 import axios from "axios";
-import { apiClient, classifyApiConnectionError } from "@/services/apiClient";
+import { apiClient, classifyApiConnectionError, extractApiErrorMessage } from "@/services/apiClient";
 import { isValidHealthResponse } from "@/services/healthService";
 import { UploadCancelledError, uploadAssetToB2, type UploadStatusState } from "@/services/uploadService";
-import { GENERIC_ERROR_MESSAGE } from "@/utils/errors";
+import { GENERIC_ERROR_MESSAGE, sanitizeDiagnosticString } from "@/utils/errors";
 import { useAppStore } from "@/store/useAppStore";
 import * as healthService from "@/services/healthService";
 import * as videoService from "@/services/videoService";
@@ -1173,7 +1173,7 @@ describe("AIdeo Frontend Application", () => {
     await waitFor(() => expect(onSearchManual).toHaveBeenCalledWith("roastery"));
   });
 
-  it("renders official AIdeo brand logo variants, collapsible symbol sidebar, and favicon assets", () => {
+  it("renders official AIdeo brand logo variants and permanently open sidebar across routes", () => {
     const { container, rerender } = render(<AideoLogo variant="full" size="md" />);
     expect(screen.getByText("AI")).toBeInTheDocument();
     expect(screen.getByText("deo")).toBeInTheDocument();
@@ -1194,10 +1194,103 @@ describe("AIdeo Frontend Application", () => {
       </MemoryRouter>
     );
 
-    expect(screen.getByRole("complementary", { name: "Sidebar" })).toBeInTheDocument();
-    expect(screen.queryByRole("button", { name: /Collapse sidebar|Expand sidebar|Toggle navigation/i })).not.toBeInTheDocument();
-    for (const label of ["Dashboard", "Video Editor", "AI B-roll", "Preview", "About"]) {
-      expect(screen.getByRole("link", { name: label })).toBeInTheDocument();
-    }
+    const sidebar = screen.getByRole("complementary", { name: "Sidebar" });
+    expect(sidebar).toBeInTheDocument();
+    expect(
+      screen.queryByRole("button", { name: /Collapse sidebar|Expand sidebar|Toggle navigation|Close/i })
+    ).not.toBeInTheDocument();
+    const navLinks = Array.from(sidebar.querySelectorAll("nav a")).map((el) =>
+      el.textContent?.trim()
+    );
+    expect(navLinks).toEqual(["Dashboard", "Video Editor", "AI B-roll", "Preview", "About"]);
+  });
+
+  it("renders About page content cleanly without exposing technical details and blocks removed Settings route", () => {
+    const view = renderWithRouter("/about");
+
+    expect(screen.getByText("Make every frame count.")).toBeInTheDocument();
+    expect(screen.getByText("Background Editing")).toBeInTheDocument();
+    expect(screen.getByText("AI-Powered B-roll")).toBeInTheDocument();
+    expect(screen.getByText("Mixed-Media Editing")).toBeInTheDocument();
+    expect(screen.getByText("Final Preview")).toBeInTheDocument();
+    expect(screen.getByText("Upload your video.")).toBeInTheDocument();
+    expect(screen.getByText("Edit the background.")).toBeInTheDocument();
+    expect(screen.getByText("Enrich your video with B-roll and images.")).toBeInTheDocument();
+    expect(screen.getByText("Preview and download the final cut.")).toBeInTheDocument();
+    expect(screen.getByText(/Your story\. Your vision\./i)).toBeInTheDocument();
+
+    const fullText = view.container.textContent || "";
+    expect(fullText).not.toMatch(/Backblaze|B2_|GROQ|PIXABAY|VITE_API_BASE_URL|FastAPI/i);
+
+    view.unmount();
+
+    // Direct navigation to removed /settings route lands on NotFoundPage cleanly
+    renderWithRouter("/settings");
+    expect(screen.getByText("Page Not Found")).toBeInTheDocument();
+  });
+
+  it("standardizes user-facing error messages across API failures, sanitization, and workflow UI", async () => {
+    const rawAxiosErr = new axios.AxiosError("Request failed with status code 500", "ERR_BAD_RESPONSE", undefined, undefined, {
+      status: 500,
+      statusText: "Internal Server Error",
+      headers: {},
+      config: {} as never,
+      data: { detail: "Traceback (most recent call last): psycopg2.OperationalError at 10.0.0.5" },
+    });
+
+    const userMsg = extractApiErrorMessage(rawAxiosErr, "Fallback ignored");
+    expect(userMsg).toBe(GENERIC_ERROR_MESSAGE);
+    expect(userMsg).not.toMatch(/psycopg2|Traceback|500|10\.0\.0\.5/i);
+
+    const sanitized = sanitizeDiagnosticString(
+      "PUT https://s3.us-west-004.backblazeb2.com/bucket/clip.mp4?X-Amz-Signature=secret123 failed with Bearer tok_abc123 and gsk_mysecretkey99"
+    );
+    expect(sanitized).not.toContain("secret123");
+    expect(sanitized).not.toContain("tok_abc123");
+    expect(sanitized).not.toContain("gsk_mysecretkey99");
+    expect(sanitized).toContain("[redacted]");
+
+    // Verify UI pages show standardized generic error while keeping failure state intact
+    const mockFailUpload = vi.fn().mockRejectedValue(new Error("S3 PutObject AccessDenied"));
+    const mockFailDownload = vi.fn().mockRejectedValue(new Error("Internal download timeout"));
+    const { container, unmount } = renderWithRouter("/editor", {
+      editorHandlers: {
+        onUploadVideo: mockFailUpload,
+        onUploadBgImage: vi.fn(),
+        onProcessVideo: vi.fn(),
+        onDownloadProcessed: mockFailDownload,
+        onRefreshVideoUrls: vi.fn(),
+      },
+    });
+
+    const fileInput = container.querySelector('input[type="file"]') as HTMLInputElement;
+    fireEvent.change(fileInput, {
+      target: { files: [new File(["data"], "sample.mp4", { type: "video/mp4" })] },
+    });
+
+    await waitFor(() => {
+      expect(screen.getByText(GENERIC_ERROR_MESSAGE)).toBeInTheDocument();
+      expect(screen.queryByText(/AccessDenied/i)).not.toBeInTheDocument();
+    });
+    expect(useAppStore.getState().sourceVideo).toBeNull();
+
+    unmount();
+
+    // Verify AI B-roll error banners hide raw provider errors
+    useAppStore.getState().setBrollTranscriptionState({
+      brollTranscriptionStatus: "failed",
+      brollTranscriptionError: "Groq Whisper rate limit exceeded (429)",
+    });
+    useAppStore.getState().setKeywordsState(null, "Groq LLM API key missing");
+    useAppStore.getState().setSuggestedState(null, "Pixabay HTTP 429 Too Many Requests");
+    useAppStore.getState().setBrollComposeState({
+      brollComposeStatus: "failed",
+      brollComposeError: "ffmpeg exited with signal 11",
+    });
+
+    renderWithRouter("/broll");
+    const banners = screen.getAllByText(GENERIC_ERROR_MESSAGE);
+    expect(banners.length).toBeGreaterThanOrEqual(4);
+    expect(document.body.textContent).not.toMatch(/Groq Whisper|Pixabay HTTP 429|signal 11/i);
   });
 });
