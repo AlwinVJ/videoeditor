@@ -1,14 +1,11 @@
-import { useState } from "react";
-import { Eye, EyeOff, Image as ImageIcon, Sparkles, Trash2, Type } from "lucide-react";
-import { Card } from "@/components/common/Card";
-import { Badge } from "@/components/common/Badge";
-import { Button } from "@/components/common/Button";
 import { Input } from "@/components/common/Alert";
-import type { FitMode, TitleCardConfig } from "@/types/api";
+import type { FitMode, StockClip, TitleCardConfig } from "@/types/api";
+import { cn } from "@/utils/cn";
 
 interface TitleCardsPanelProps {
   intro: TitleCardConfig;
   outro: TitleCardConfig;
+  imageChoices?: StockClip[];
   disabled?: boolean;
   onChangeIntro: (patch: Partial<TitleCardConfig>) => void;
   onChangeOutro: (patch: Partial<TitleCardConfig>) => void;
@@ -17,10 +14,12 @@ interface TitleCardsPanelProps {
 interface SingleCardSectionProps {
   kind: "intro" | "outro";
   heading: string;
-  description: string;
+  toggleLabel: string;
+  titleLabel: string;
   titlePlaceholder: string;
   subtitlePlaceholder: string;
   config: TitleCardConfig;
+  imageChoices: StockClip[];
   disabled?: boolean;
   onChange: (patch: Partial<TitleCardConfig>) => void;
 }
@@ -28,155 +27,107 @@ interface SingleCardSectionProps {
 function SingleTitleCardSection({
   kind,
   heading,
-  description,
+  toggleLabel,
+  titleLabel,
   titlePlaceholder,
   subtitlePlaceholder,
   config,
+  imageChoices,
   disabled,
   onChange,
 }: SingleCardSectionProps) {
-  const [showPreview, setShowPreview] = useState(true);
   const labelPrefix = kind === "intro" ? "Intro" : "Outro";
+  const thumb = config.thumbnail_url || config.image_url;
 
   return (
-    <Card className="space-y-3">
+    <div className="space-y-4 rounded-2xl border border-[#29231F] bg-[#12100E] p-5">
       <div className="flex flex-wrap items-center justify-between gap-2">
-        <div className="flex items-center gap-2">
-          <Type className="h-4 w-4 text-[#9B82FF]" />
-          <div>
-            <h3 className="text-sm font-semibold text-white">{heading}</h3>
-            <p className="text-[11px] text-[#7A7F99]">{description}</p>
-          </div>
+        <div className="flex items-baseline gap-3">
+          <h3 className="font-editorial text-2xl text-[#F2EEE8]">{heading}</h3>
+          <span className="font-mono text-[10px] uppercase tracking-[0.16em] text-[#8C8277]">
+            {Math.round(config.duration)}S CARD
+          </span>
         </div>
 
-        <label className="flex cursor-pointer items-center gap-2 text-xs font-medium text-white">
+        <label className="flex cursor-pointer items-center gap-2 text-xs font-medium text-[#A49B91]">
           <input
             type="checkbox"
             checked={config.enabled}
             disabled={disabled}
-            aria-label={`Enable ${heading}`}
+            aria-label={toggleLabel}
             onChange={(e) => onChange({ enabled: e.target.checked })}
-            className="h-4 w-4 accent-[#6D4AFF]"
+            className="h-4 w-4 accent-[#FF8847]"
           />
-          <span>{config.enabled ? "Enabled" : "Off"}</span>
+          <span className={config.enabled ? "text-[#F2EEE8]" : ""}>
+            {config.enabled ? "Enabled" : "Off"}
+          </span>
         </label>
       </div>
 
-      {config.enabled && (
-        <div className="space-y-3 border-t border-[#1E202E] pt-3">
-          <div className="grid gap-2.5 sm:grid-cols-2">
-            <div>
-              <label className="mb-1 block text-[11px] font-medium text-[#8D91A5]">
-                {labelPrefix} Title
-              </label>
-              <Input
-                value={config.title}
-                disabled={disabled}
-                placeholder={titlePlaceholder}
-                aria-label={`${labelPrefix} title`}
-                onChange={(e) => onChange({ title: e.target.value })}
-                className="h-8 text-xs"
-              />
-            </div>
-
-            <div>
-              <label className="mb-1 block text-[11px] font-medium text-[#8D91A5]">
-                {labelPrefix} Subtitle (optional)
-              </label>
-              <Input
-                value={config.subtitle}
-                disabled={disabled}
-                placeholder={subtitlePlaceholder}
-                aria-label={`${labelPrefix} subtitle`}
-                onChange={(e) => onChange({ subtitle: e.target.value })}
-                className="h-8 text-xs"
-              />
-            </div>
-          </div>
-
-          <div className="flex flex-wrap items-center justify-between gap-3">
-            <div className="flex items-center gap-2">
-              <label className="text-[11px] text-[#8D91A5]" htmlFor={`${kind}-duration`}>
-                Duration (s)
-              </label>
-              <Input
-                id={`${kind}-duration`}
-                type="number"
-                min={1}
-                max={30}
-                step={0.5}
-                disabled={disabled}
-                aria-label={`${labelPrefix} duration`}
-                value={config.duration}
-                onChange={(e) =>
-                  onChange({
-                    duration: Math.max(1, Math.min(30, Number(e.target.value) || 4)),
-                  })
-                }
-                className="h-8 w-20 text-xs"
-              />
-            </div>
-
-            <div className="flex items-center gap-2">
-              <label className="text-[11px] text-[#8D91A5]" htmlFor={`${kind}-fit`}>
-                Image Fit
-              </label>
-              <select
-                id={`${kind}-fit`}
-                value={config.fit_mode}
-                disabled={disabled}
-                onChange={(e) => onChange({ fit_mode: e.target.value as FitMode })}
-                className="h-8 rounded-lg border border-[#222436] bg-[#0E0F17] px-2 text-xs text-white"
-              >
-                <option value="cover">Cover</option>
-                <option value="contain">Contain</option>
-              </select>
-
-              <Button
-                type="button"
-                variant="ghost"
-                size="sm"
-                onClick={() => setShowPreview((v) => !v)}
-              >
-                {showPreview ? <EyeOff className="h-3.5 w-3.5" /> : <Eye className="h-3.5 w-3.5" />}
-                {showPreview ? "Hide" : "Preview"}
-              </Button>
-            </div>
-          </div>
-
-          {/* Background image status */}
-          <div className="flex items-center justify-between gap-2 rounded-lg border border-[#222436] bg-[#0E0F17] px-3 py-2 text-xs">
-            <div className="flex min-w-0 items-center gap-2">
-              {config.thumbnail_url || config.image_url ? (
-                <>
-                  <img
-                    src={config.thumbnail_url || config.image_url || ""}
-                    alt={`${labelPrefix} background`}
-                    className="h-8 w-12 shrink-0 rounded object-cover"
-                  />
-                  <div className="min-w-0">
-                    <div className="truncate font-medium text-white">Stock background selected</div>
-                    <div className="truncate text-[10px] text-[#7A7F99]">
-                      {config.attribution || "Pixabay Image"}
-                    </div>
-                  </div>
-                </>
-              ) : (
-                <>
-                  <ImageIcon className="h-4 w-4 shrink-0 text-[#6B7280]" />
-                  <span className="text-[11px] text-[#8D91A5]">
-                    Solid studio background (or click &ldquo;Use as {labelPrefix}&rdquo; on any stock image)
-                  </span>
-                </>
+      {/* Live Visual Preview + Compact Configuration Fields matching Reference 3 */}
+      <div className={cn("grid gap-5 sm:grid-cols-12", !config.enabled && "opacity-60")}>
+        <div className="sm:col-span-5">
+          <div className="relative flex aspect-video w-full flex-col items-center justify-center overflow-hidden rounded-xl border border-[#29231F] bg-[#181411] p-3 text-center">
+            {thumb && (
+              <>
+                <img
+                  src={thumb}
+                  alt={`${labelPrefix} card preview`}
+                  className={`absolute inset-0 h-full w-full ${
+                    config.fit_mode === "contain" ? "object-contain" : "object-cover"
+                  }`}
+                />
+                <div className="absolute inset-0 bg-[#0B0908]/60" />
+              </>
+            )}
+            <div className="relative z-10 space-y-1">
+              <div className="font-editorial text-lg leading-tight text-[#F2EEE8]">
+                {config.title || titlePlaceholder}
+              </div>
+              {(config.subtitle || subtitlePlaceholder) && (
+                <div className="line-clamp-2 text-[11px] text-[#D9D0C5]">
+                  {config.subtitle || subtitlePlaceholder}
+                </div>
               )}
             </div>
-            {(config.image_url || config.thumbnail_url) && (
-              <Button
+          </div>
+        </div>
+
+        <div className="space-y-3 sm:col-span-7">
+          <div>
+            <label className="mb-1 block text-[11px] font-medium text-[#8C8277]">
+              {titleLabel}
+            </label>
+            <Input
+              value={config.title}
+              disabled={disabled || !config.enabled}
+              placeholder={titlePlaceholder}
+              aria-label={`${labelPrefix} title`}
+              onChange={(e) => onChange({ title: e.target.value })}
+              className="h-8 text-xs"
+            />
+          </div>
+
+          <div>
+            <label className="mb-1 block text-[11px] font-medium text-[#8C8277]">
+              Subtitle
+            </label>
+            <Input
+              value={config.subtitle}
+              disabled={disabled || !config.enabled}
+              placeholder={subtitlePlaceholder}
+              aria-label={`${labelPrefix} subtitle`}
+              onChange={(e) => onChange({ subtitle: e.target.value })}
+              className="h-8 text-xs"
+            />
+          </div>
+
+          <div className="space-y-1.5">
+            <div className="text-[11px] font-medium text-[#8C8277]">Background image</div>
+            <div className="flex flex-wrap items-center gap-2">
+              <button
                 type="button"
-                variant="ghost"
-                size="sm"
-                disabled={disabled}
-                aria-label={`Clear ${labelPrefix} image`}
+                disabled={disabled || !config.enabled}
                 onClick={() =>
                   onChange({
                     image_url: null,
@@ -185,86 +136,137 @@ function SingleTitleCardSection({
                     attribution: null,
                   })
                 }
+                className={cn(
+                  "h-8 rounded-md border px-2.5 text-[11px] font-medium transition-colors",
+                  !thumb
+                    ? "border-[#FF8847] bg-[#1D1612] text-[#F2EEE8]"
+                    : "border-[#29231F] bg-[#141210] text-[#8C8277] hover:text-[#F2EEE8]"
+                )}
               >
-                <Trash2 className="h-3.5 w-3.5 text-[#8D91A5] hover:text-red-400" />
-              </Button>
-            )}
+                None
+              </button>
+              {imageChoices.slice(0, 4).map((img) => {
+                const selected = config.image_id === String(img.id);
+                return (
+                  <button
+                    key={`${kind}-bg-${img.id}`}
+                    type="button"
+                    disabled={disabled || !config.enabled}
+                    title={img.keyword}
+                    onClick={() =>
+                      onChange({
+                        enabled: true,
+                        image_url: img.download_url || img.preview_url,
+                        image_id: String(img.id),
+                        thumbnail_url: img.thumbnail_url || img.preview_url,
+                        attribution:
+                          img.attribution || (img.user ? `Pixabay · ${img.user}` : "Pixabay"),
+                      })
+                    }
+                    className={cn(
+                      "h-8 w-12 overflow-hidden rounded-md border transition-all",
+                      selected
+                        ? "border-[#FF8847] ring-1 ring-[#FF8847]"
+                        : "border-[#29231F] opacity-75 hover:opacity-100"
+                    )}
+                  >
+                    <img
+                      src={img.thumbnail_url || img.preview_url || ""}
+                      alt={img.keyword || "Background option"}
+                      className="h-full w-full object-cover"
+                    />
+                  </button>
+                );
+              })}
+            </div>
           </div>
 
-          {showPreview && (
-            <div className="relative flex aspect-video w-full flex-col items-center justify-center overflow-hidden rounded-xl border border-[#2C2F48] bg-[#14151F] p-5 text-center">
-              {(config.image_url || config.thumbnail_url) && (
-                <>
-                  <img
-                    src={config.thumbnail_url || config.image_url || ""}
-                    alt={`${labelPrefix} card preview`}
-                    className={`absolute inset-0 h-full w-full ${
-                      config.fit_mode === "contain" ? "object-contain" : "object-cover"
-                    }`}
-                  />
-                  <div className="absolute inset-0 bg-[#0A0C16]/65" />
-                </>
-              )}
-              {!config.image_url && !config.thumbnail_url && (
-                <>
-                  <div className="absolute inset-x-0 top-0 h-1 bg-[#6D4AFF]" />
-                  <div className="absolute inset-x-0 bottom-0 h-1 bg-[#6D4AFF]" />
-                </>
-              )}
-              <div className="relative z-10 max-w-md space-y-1.5">
-                <Badge variant="violet" className="mb-1">
-                  <Sparkles className="mr-1 h-2.5 w-2.5" />
-                  {labelPrefix} • {config.duration}s
-                </Badge>
-                <div className="text-base font-bold text-white sm:text-lg">
-                  {config.title || titlePlaceholder}
-                </div>
-                {(config.subtitle || subtitlePlaceholder) && (
-                  <div className="text-xs text-[#D6DAEB]">
-                    {config.subtitle || subtitlePlaceholder}
-                  </div>
-                )}
-              </div>
-              {config.attribution && (
-                <span className="absolute bottom-2 right-2.5 z-10 text-[10px] text-[#B9BED2]">
-                  {config.attribution}
-                </span>
-              )}
+          <div className="flex flex-wrap items-center justify-between gap-3 pt-1">
+            <div className="flex min-w-[140px] flex-1 items-center gap-2.5">
+              <label className="text-[11px] text-[#8C8277]" htmlFor={`${kind}-duration`}>
+                Duration
+              </label>
+              <input
+                type="range"
+                min={1}
+                max={15}
+                step={0.5}
+                disabled={disabled || !config.enabled}
+                value={config.duration}
+                onChange={(e) =>
+                  onChange({
+                    duration: Math.max(1, Math.min(30, Number(e.target.value) || 4)),
+                  })
+                }
+                className="h-1 flex-1 cursor-pointer appearance-none rounded-full bg-[#29231F] accent-[#FF8847]"
+              />
+              <Input
+                id={`${kind}-duration`}
+                type="number"
+                min={1}
+                max={30}
+                step={0.5}
+                disabled={disabled || !config.enabled}
+                aria-label={`${labelPrefix} duration`}
+                value={config.duration}
+                onChange={(e) =>
+                  onChange({
+                    duration: Math.max(1, Math.min(30, Number(e.target.value) || 4)),
+                  })
+                }
+                className="h-7 w-14 text-center font-mono text-xs"
+              />
             </div>
-          )}
+
+            <select
+              aria-label={`${labelPrefix} image fit`}
+              value={config.fit_mode}
+              disabled={disabled || !config.enabled}
+              onChange={(e) => onChange({ fit_mode: e.target.value as FitMode })}
+              className="h-7 rounded-md border border-[#29231F] bg-[#141210] px-2 text-[11px] text-[#A49B91]"
+            >
+              <option value="cover">Cover</option>
+              <option value="contain">Contain</option>
+            </select>
+          </div>
         </div>
-      )}
-    </Card>
+      </div>
+    </div>
   );
 }
 
 export function TitleCardsPanel({
   intro,
   outro,
+  imageChoices = [],
   disabled,
   onChangeIntro,
   onChangeOutro,
 }: TitleCardsPanelProps) {
   return (
-    <div className="space-y-3">
+    <div className="grid gap-6 lg:grid-cols-2">
       <SingleTitleCardSection
         kind="intro"
-        heading="Introductory Title Card"
-        description="Placed at the start of the final video."
-        titlePlaceholder="Introduction to Artificial Intelligence"
+        heading="Intro"
+        toggleLabel="Enable Introductory Title Card"
+        titleLabel="Intro title"
+        titlePlaceholder="Introduction title"
         subtitlePlaceholder="Optional subtitle"
         config={intro}
+        imageChoices={imageChoices}
         disabled={disabled}
         onChange={onChangeIntro}
       />
 
       <SingleTitleCardSection
         kind="outro"
-        heading="Thank-You Card (Outro)"
-        description="Always appended at the end of the final video."
-        titlePlaceholder="Thank You for Watching"
+        heading="Outro"
+        toggleLabel="Enable Thank-You Card (Outro)"
+        titleLabel="Thank-you message"
+        titlePlaceholder="Thanks for watching"
         subtitlePlaceholder="Like, Share & Subscribe"
         config={outro}
+        imageChoices={imageChoices}
         disabled={disabled}
         onChange={onChangeOutro}
       />

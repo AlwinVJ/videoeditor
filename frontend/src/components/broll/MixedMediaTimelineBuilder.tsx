@@ -2,11 +2,10 @@ import { useEffect, useMemo, useState } from "react";
 import {
   ArrowDown,
   ArrowUp,
-  Eye,
   Film,
   GripVertical,
   Image as ImageIcon,
-  Layers,
+  Minus,
   Play,
   Plus,
   Square,
@@ -14,8 +13,6 @@ import {
   Type,
   Video,
 } from "lucide-react";
-import { Card } from "@/components/common/Card";
-import { Badge } from "@/components/common/Badge";
 import { Button } from "@/components/common/Button";
 import { Input } from "@/components/common/Alert";
 import type {
@@ -45,20 +42,20 @@ interface MixedMediaTimelineBuilderProps {
 
 const TYPE_META: Record<
   SegmentType,
-  { label: string; color: string; badge: "violet" | "emerald" | "cyan" | "neutral" }
+  { label: string; dotColor: string; shortTag: string }
 > = {
-  intro_card: { label: "Intro Card", color: "#8B5CF6", badge: "violet" },
-  original_video: { label: "Original Video", color: "#3B82F6", badge: "neutral" },
-  stock_video: { label: "Stock Video", color: "#06B6D4", badge: "cyan" },
-  stock_image: { label: "Stock Image", color: "#10B981", badge: "emerald" },
-  thank_you_card: { label: "Thank-You Card", color: "#EC4899", badge: "violet" },
+  intro_card: { label: "Intro card", dotColor: "#C084FC", shortTag: "INTRO CARD" },
+  original_video: { label: "Original video", dotColor: "#FF8847", shortTag: "ORIGINAL VIDEO" },
+  stock_video: { label: "Stock video", dotColor: "#38BDF8", shortTag: "STOCK VIDEO" },
+  stock_image: { label: "Stock image", dotColor: "#FACC15", shortTag: "STOCK IMAGE" },
+  thank_you_card: { label: "Thank-you card", dotColor: "#C084FC", shortTag: "OUTRO CARD" },
 };
 
 function SegmentIcon({ type }: { type: SegmentType }) {
-  if (type === "stock_image") return <ImageIcon className="h-3.5 w-3.5 text-[#34D399]" />;
-  if (type === "stock_video") return <Film className="h-3.5 w-3.5 text-[#67E8F9]" />;
-  if (type === "original_video") return <Video className="h-3.5 w-3.5 text-[#93C5FD]" />;
-  return <Type className="h-3.5 w-3.5 text-[#C4B5FD]" />;
+  if (type === "stock_image") return <ImageIcon className="h-3.5 w-3.5 text-[#FACC15]" />;
+  if (type === "stock_video") return <Film className="h-3.5 w-3.5 text-[#38BDF8]" />;
+  if (type === "original_video") return <Video className="h-3.5 w-3.5 text-[#FF8847]" />;
+  return <Type className="h-3.5 w-3.5 text-[#C084FC]" />;
 }
 
 export function MixedMediaTimelineBuilder({
@@ -130,7 +127,10 @@ export function MixedMediaTimelineBuilder({
     effectiveSequence[0] ??
     null;
 
-  // Step through sequence preview automatically when Play Sequence is active
+  const selectedBodyIndex = selectedSegment
+    ? segments.findIndex((s) => s.segment_id === selectedSegment.segment_id)
+    : -1;
+
   useEffect(() => {
     if (!simulating || effectiveSequence.length === 0) return;
     const currentIdx = Math.max(
@@ -152,24 +152,17 @@ export function MixedMediaTimelineBuilder({
   }, [simulating, effectiveSequence, selectedSegment?.segment_id, onSelectPreview]);
 
   return (
-    <Card className="space-y-4">
-      <div className="flex flex-wrap items-center justify-between gap-2">
-        <div className="flex items-center gap-2">
-          <Layers className="h-4 w-4 text-[#9B82FF]" />
-          <div>
-            <h2 className="text-sm font-semibold text-white">
-              Mixed-Media Sequence Timeline ({effectiveSequence.length})
-            </h2>
-            <p className="text-[11px] text-[#7A7F99]">
-              Combine intro card, original video segments, stock images, stock videos, and thank-you card in exact playback order.
-            </p>
-          </div>
+    <section className="space-y-4 rounded-2xl border border-[#29231F] bg-[#12100E] p-5 sm:p-6">
+      {/* Header matching Reference 3 Sequence Panel */}
+      <div className="flex flex-wrap items-start justify-between gap-4">
+        <div>
+          <h2 className="font-editorial text-3xl text-[#F2EEE8]">Sequence</h2>
+          <p className="mt-0.5 text-xs text-[#A49B91]">
+            Plays left to right. Select a segment to move, retime or remove it.
+          </p>
         </div>
 
         <div className="flex flex-wrap items-center gap-2">
-          <span className="font-mono text-xs font-semibold text-[#34D399]">
-            Total: {totalDuration.toFixed(1)}s
-          </span>
           {activeVideo && (
             <Button
               type="button"
@@ -178,7 +171,7 @@ export function MixedMediaTimelineBuilder({
               disabled={disabled}
               onClick={onAddOriginalSegment}
             >
-              <Plus className="h-3.5 w-3.5 text-[#93C5FD]" />
+              <Plus className="h-3.5 w-3.5 text-[#FF8847]" />
               Add Original Segment
             </Button>
           )}
@@ -205,57 +198,160 @@ export function MixedMediaTimelineBuilder({
         </div>
       </div>
 
-      {/* Visual Proportional Sequence Bar */}
-      {effectiveSequence.length > 0 && totalDuration > 0 && (
-        <div className="space-y-1.5 rounded-xl border border-[#1F2336] bg-[#0D0F17] p-3">
-          <div className="flex h-7 w-full overflow-hidden rounded-md border border-[#252A3F] bg-[#161825]">
-            {effectiveSequence.map((seg) => {
-              const pct = Math.max(4, (seg.duration / totalDuration) * 100);
-              const meta = TYPE_META[seg.segment_type];
-              const isSelected = selectedSegment?.segment_id === seg.segment_id;
-              return (
-                <button
-                  key={`bar-${seg.segment_id}`}
-                  type="button"
-                  onClick={() => onSelectPreview(seg.segment_id)}
-                  style={{ width: `${pct}%`, backgroundColor: meta.color }}
-                  title={`${meta.label}: ${seg.title || seg.keyword || seg.segment_id} (${seg.duration}s)`}
-                  className={`flex h-full items-center justify-center truncate border-r border-white/25 px-1.5 text-[10px] font-bold text-white transition-opacity ${
-                    isSelected ? "opacity-100 ring-2 ring-inset ring-white" : "opacity-80 hover:opacity-100"
-                  }`}
-                >
-                  <span className="truncate">{meta.label}</span>
-                </button>
-              );
-            })}
-          </div>
-          <div className="flex justify-between font-mono text-[10px] text-[#6B7280]">
-            <span>00:00</span>
-            <span>{formatDuration(totalDuration)}</span>
-          </div>
+      {/* Legend + Summary matching Reference 3 */}
+      <div className="flex flex-wrap items-center justify-between gap-3 text-[11px] text-[#8C8277]">
+        <div className="flex flex-wrap items-center gap-4">
+          <span className="inline-flex items-center gap-1.5">
+            <span className="h-1.5 w-1.5 rounded-full bg-[#FF8847]" />
+            Original video
+          </span>
+          <span className="inline-flex items-center gap-1.5">
+            <span className="h-1.5 w-1.5 rounded-full bg-[#38BDF8]" />
+            Stock video
+          </span>
+          <span className="inline-flex items-center gap-1.5">
+            <span className="h-1.5 w-1.5 rounded-full bg-[#FACC15]" />
+            Stock image
+          </span>
+          <span className="inline-flex items-center gap-1.5">
+            <span className="h-1.5 w-1.5 rounded-full bg-[#C084FC]" />
+            Title cards
+          </span>
+        </div>
+
+        <span className="font-mono text-xs text-[#F2EEE8]">
+          {effectiveSequence.length} segment{effectiveSequence.length === 1 ? "" : "s"} ·{" "}
+          {formatDuration(totalDuration)}
+        </span>
+      </div>
+
+      {/* Horizontal Visual Sequence Filmstrip matching Reference 3 */}
+      {effectiveSequence.length === 0 ? (
+        <div className="rounded-xl border border-dashed border-[#332B25] bg-[#0E0C0A] px-5 py-8 text-center text-xs text-[#8C8277]">
+          Click the coral <strong className="text-[#FF8847]">+</strong> button on any stock video
+          or image above, or click <strong className="text-[#F2EEE8]">Add Original Segment</strong>{" "}
+          to arrange your mixed-media sequence.
+        </div>
+      ) : (
+        <div className="flex gap-3 overflow-x-auto pb-2">
+          {effectiveSequence.map((seg) => {
+            const meta = TYPE_META[seg.segment_type];
+            const isSelected = selectedSegment?.segment_id === seg.segment_id;
+            const thumb = seg.thumbnail_url || seg.source_url;
+            return (
+              <button
+                key={`strip-${seg.segment_id}`}
+                type="button"
+                onClick={() => onSelectPreview(seg.segment_id)}
+                className={`relative h-24 w-36 shrink-0 overflow-hidden rounded-xl border text-left transition-all ${
+                  isSelected
+                    ? "border-[#FF8847] ring-2 ring-[#FF8847]/30"
+                    : "border-[#29231F] hover:border-[#3A312B]"
+                } bg-[#181411]`}
+              >
+                {seg.segment_type === "intro_card" || seg.segment_type === "thank_you_card" ? (
+                  <div className="relative flex h-full w-full items-center justify-center p-2 text-center">
+                    {thumb && (
+                      <>
+                        <img
+                          src={thumb}
+                          alt={seg.title || "Title card"}
+                          className="absolute inset-0 h-full w-full object-cover opacity-55"
+                        />
+                        <div className="absolute inset-0 bg-[#0B0908]/60" />
+                      </>
+                    )}
+                    <span className="relative z-10 line-clamp-2 font-editorial text-sm text-[#F2EEE8]">
+                      {seg.title || meta.label}
+                    </span>
+                  </div>
+                ) : thumb ? (
+                  <img
+                    src={thumb}
+                    alt={seg.title || seg.keyword || meta.label}
+                    className="h-full w-full object-cover opacity-85"
+                  />
+                ) : (
+                  <div className="flex h-full w-full items-center justify-center text-[#7D756C]">
+                    <SegmentIcon type={seg.segment_type} />
+                  </div>
+                )}
+
+                <span className="absolute right-1.5 top-1.5 rounded bg-[#0B0908]/85 px-1.5 py-0.5 font-mono text-[10px] text-[#F2EEE8]">
+                  {Math.round(seg.duration)}s
+                </span>
+
+                <div className="absolute inset-x-0 bottom-0 bg-gradient-to-t from-[#0B0908] via-[#0B0908]/80 to-transparent px-2 pb-1.5 pt-4">
+                  <div
+                    className="font-mono text-[9px] font-semibold uppercase tracking-wider"
+                    style={{ color: meta.dotColor }}
+                  >
+                    {meta.shortTag}
+                  </div>
+                  <div className="truncate text-[11px] font-medium text-[#F2EEE8]">
+                    {seg.title || seg.keyword || meta.label}
+                  </div>
+                </div>
+              </button>
+            );
+          })}
         </div>
       )}
 
-      {/* Sequence Segment Preview Stage */}
+      {/* Active Segment Preview & Quick Control Strip */}
       {selectedSegment && (
-        <div className="rounded-xl border border-[#23263B] bg-[#0E0F17] p-3">
-          <div className="mb-2 flex flex-wrap items-center justify-between gap-2 text-xs">
-            <div className="flex items-center gap-2">
-              <Eye className="h-3.5 w-3.5 text-[#9B82FF]" />
-              <span className="font-semibold text-white">
-                {TYPE_META[selectedSegment.segment_type].label}:{" "}
+        <div className="space-y-3 rounded-xl border border-[#241F1B] bg-[#0E0C0A] p-3.5">
+          <div className="flex flex-wrap items-center justify-between gap-3 text-xs">
+            <div className="flex min-w-0 items-center gap-2">
+              <span
+                className="h-2 w-2 shrink-0 rounded-full"
+                style={{ backgroundColor: TYPE_META[selectedSegment.segment_type].dotColor }}
+              />
+              <span className="font-medium text-[#A49B91]">
+                {TYPE_META[selectedSegment.segment_type].label}
+              </span>
+              <span className="truncate font-semibold text-[#F2EEE8]">
                 {selectedSegment.title || selectedSegment.keyword || selectedSegment.segment_id}
               </span>
-              <Badge variant={TYPE_META[selectedSegment.segment_type].badge}>
-                {selectedSegment.duration.toFixed(1)}s • {selectedSegment.fit_mode}
-              </Badge>
             </div>
-            <span className="text-[10px] text-[#7A7F99]">
-              Sequence preview only — final MP4 rendered by FFmpeg on backend
-            </span>
+
+            {selectedBodyIndex >= 0 && (
+              <div className="flex flex-wrap items-center gap-2">
+                <span className="text-[11px] text-[#8C8277]">Duration</span>
+                <button
+                  type="button"
+                  disabled={disabled}
+                  aria-label="Decrease selected duration"
+                  onClick={() =>
+                    onUpdateSegment(selectedSegment.segment_id, {
+                      duration: Math.max(0.5, Number((selectedSegment.duration - 1).toFixed(1))),
+                    })
+                  }
+                  className="flex h-6 w-6 items-center justify-center rounded-full border border-[#29231F] bg-[#161310] text-[#A49B91] hover:text-[#F2EEE8]"
+                >
+                  <Minus className="h-3 w-3" />
+                </button>
+                <span className="min-w-[36px] text-center font-mono text-xs text-[#F2EEE8]">
+                  {selectedSegment.duration}s
+                </span>
+                <button
+                  type="button"
+                  disabled={disabled}
+                  aria-label="Increase selected duration"
+                  onClick={() =>
+                    onUpdateSegment(selectedSegment.segment_id, {
+                      duration: Math.min(600, Number((selectedSegment.duration + 1).toFixed(1))),
+                    })
+                  }
+                  className="flex h-6 w-6 items-center justify-center rounded-full border border-[#29231F] bg-[#161310] text-[#A49B91] hover:text-[#F2EEE8]"
+                >
+                  <Plus className="h-3 w-3" />
+                </button>
+              </div>
+            )}
           </div>
 
-          <div className="relative flex aspect-video max-h-56 w-full items-center justify-center overflow-hidden rounded-lg border border-[#222436] bg-black">
+          <div className="relative flex aspect-video max-h-52 w-full items-center justify-center overflow-hidden rounded-lg border border-[#241F1B] bg-black">
             {selectedSegment.segment_type === "intro_card" ||
             selectedSegment.segment_type === "thank_you_card" ? (
               <>
@@ -268,13 +364,15 @@ export function MixedMediaTimelineBuilder({
                         selectedSegment.fit_mode === "contain" ? "object-contain" : "object-cover"
                       }`}
                     />
-                    <div className="absolute inset-0 bg-[#0A0C16]/65" />
+                    <div className="absolute inset-0 bg-[#0B0908]/65" />
                   </>
                 )}
                 <div className="relative z-10 px-4 text-center">
-                  <div className="text-base font-bold text-white">{selectedSegment.title}</div>
+                  <div className="font-editorial text-2xl text-[#F2EEE8]">
+                    {selectedSegment.title}
+                  </div>
                   {selectedSegment.subtitle && (
-                    <div className="mt-1 text-xs text-[#D6DAEB]">{selectedSegment.subtitle}</div>
+                    <div className="mt-1 text-xs text-[#D9D0C5]">{selectedSegment.subtitle}</div>
                   )}
                 </div>
               </>
@@ -299,15 +397,9 @@ export function MixedMediaTimelineBuilder({
         </div>
       )}
 
-      {/* Segment List */}
-      {segments.length === 0 ? (
-        <div className="rounded-xl border border-dashed border-[#2B2E45] bg-[#0E0F17] px-4 py-6 text-center text-xs text-[#8D91A5]">
-          Add your original video, stock images, or stock videos using{" "}
-          <strong className="text-white">+ Sequence</strong> or{" "}
-          <strong className="text-white">Add Original Segment</strong> to arrange a custom mixed-media timeline.
-        </div>
-      ) : (
-        <div className="space-y-2.5">
+      {/* Sortable Segment Rows for Precise Ordering, Retiming, Fit, and Transition Controls */}
+      {segments.length > 0 && (
+        <div className="space-y-2">
           {segments.map((seg, idx) => {
             const meta = TYPE_META[seg.segment_type];
             const isSelected = selectedSegment?.segment_id === seg.segment_id;
@@ -323,42 +415,33 @@ export function MixedMediaTimelineBuilder({
                   }
                   setDragIndex(null);
                 }}
-                className={`flex flex-col gap-3 rounded-xl border p-3 transition-colors sm:flex-row sm:items-center sm:justify-between ${
+                className={`flex flex-col gap-3 rounded-xl border p-2.5 transition-colors sm:flex-row sm:items-center sm:justify-between ${
                   isSelected
-                    ? "border-[#6D4AFF] bg-[#6D4AFF]/10"
-                    : "border-[#222436] bg-[#0E0F17]"
+                    ? "border-[#FF8847]/65 bg-[#1B1511]"
+                    : "border-[#241F1B] bg-[#14110E]"
                 }`}
               >
                 <div className="flex min-w-0 items-center gap-2.5">
-                  <GripVertical className="h-4 w-4 shrink-0 cursor-grab text-[#555A77]" />
-                  {seg.thumbnail_url ? (
-                    <img
-                      src={seg.thumbnail_url}
-                      alt={seg.title || seg.keyword || "Segment thumbnail"}
-                      className="h-10 w-14 shrink-0 rounded object-cover"
-                    />
-                  ) : (
-                    <div className="flex h-10 w-14 shrink-0 items-center justify-center rounded bg-[#161825]">
-                      <SegmentIcon type={seg.segment_type} />
+                  <GripVertical className="h-4 w-4 shrink-0 cursor-grab text-[#6E665E]" />
+                  <span
+                    className="h-2 w-2 shrink-0 rounded-full"
+                    style={{ backgroundColor: meta.dotColor }}
+                  />
+                  <div className="min-w-0">
+                    <div className="truncate text-xs font-medium text-[#F2EEE8]">
+                      #{idx + 1} {seg.title || seg.keyword || meta.label}
                     </div>
-                  )}
-                  <div className="min-w-0 space-y-1">
-                    <div className="flex flex-wrap items-center gap-1.5">
-                      <span className="truncate text-xs font-semibold text-white">
-                        #{idx + 1} {seg.title || seg.keyword || meta.label}
-                      </span>
-                      <Badge variant={meta.badge}>{meta.label}</Badge>
+                    <div className="text-[10px] text-[#8C8277]">
+                      {meta.label}
+                      {seg.attribution ? ` · ${seg.attribution}` : ""}
                     </div>
-                    {seg.attribution && (
-                      <div className="truncate text-[10px] text-[#7A7F99]">{seg.attribution}</div>
-                    )}
                   </div>
                 </div>
 
                 <div className="flex flex-wrap items-center gap-2">
                   {seg.segment_type === "original_video" && (
                     <div className="flex items-center gap-1">
-                      <span className="text-[10px] text-[#8D91A5]">Start</span>
+                      <span className="text-[10px] text-[#8C8277]">Start</span>
                       <Input
                         type="number"
                         step="0.5"
@@ -377,7 +460,7 @@ export function MixedMediaTimelineBuilder({
                   )}
 
                   <div className="flex items-center gap-1">
-                    <span className="text-[10px] text-[#8D91A5]">Dur(s)</span>
+                    <span className="text-[10px] text-[#8C8277]">Dur(s)</span>
                     <Input
                       type="number"
                       step="0.5"
@@ -403,7 +486,7 @@ export function MixedMediaTimelineBuilder({
                       onChange={(e) =>
                         onUpdateSegment(seg.segment_id, { fit_mode: e.target.value as FitMode })
                       }
-                      className="h-7 rounded-md border border-[#222436] bg-[#14151F] px-1.5 text-[11px] text-white"
+                      className="h-7 rounded-md border border-[#29231F] bg-[#161310] px-1.5 text-[11px] text-[#F2EEE8]"
                     >
                       <option value="cover">Cover</option>
                       <option value="contain">Contain</option>
@@ -419,7 +502,7 @@ export function MixedMediaTimelineBuilder({
                         transition: e.target.value as TransitionType,
                       })
                     }
-                    className="h-7 rounded-md border border-[#222436] bg-[#14151F] px-1.5 text-[11px] text-white"
+                    className="h-7 rounded-md border border-[#29231F] bg-[#161310] px-1.5 text-[11px] text-[#F2EEE8]"
                   >
                     <option value="none">Cut</option>
                     <option value="fade">Fade</option>
@@ -449,20 +532,11 @@ export function MixedMediaTimelineBuilder({
                     type="button"
                     variant="ghost"
                     size="icon"
-                    aria-label={`Preview segment ${idx + 1}`}
-                    onClick={() => onSelectPreview(seg.segment_id)}
-                  >
-                    <Eye className="h-3.5 w-3.5 text-[#9B82FF]" />
-                  </Button>
-                  <Button
-                    type="button"
-                    variant="ghost"
-                    size="icon"
                     disabled={disabled}
                     aria-label={`Remove segment ${idx + 1}`}
                     onClick={() => onRemoveSegment(seg.segment_id)}
                   >
-                    <Trash2 className="h-3.5 w-3.5 text-[#8D91A5] hover:text-red-400" />
+                    <Trash2 className="h-3.5 w-3.5 text-[#8C8277] hover:text-red-400" />
                   </Button>
                 </div>
               </div>
@@ -470,6 +544,6 @@ export function MixedMediaTimelineBuilder({
           })}
         </div>
       )}
-    </Card>
+    </section>
   );
 }

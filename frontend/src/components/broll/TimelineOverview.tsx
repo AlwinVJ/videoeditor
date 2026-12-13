@@ -32,20 +32,20 @@ export function TimelineOverview({
   }
 
   return (
-    <div className="rounded-xl border border-[#1f2336] bg-[#0d0f17] p-4">
+    <div className="rounded-xl border border-[#29231F] bg-[#12100E] p-4">
       <div className="mb-2.5 flex flex-wrap items-center justify-between gap-2">
         <div className="flex items-center gap-2">
-          <Clock className="h-4 w-4 text-[#a78bfa]" />
-          <span className="text-sm font-semibold text-white">{title}</span>
+          <Clock className="h-4 w-4 text-[#FF8847]" />
+          <span className="text-xs font-semibold text-[#F2EEE8]">{title}</span>
         </div>
-        <span className="font-mono text-xs font-semibold text-[#34d399]">
+        <span className="font-mono text-xs text-[#34D399]">
           {statusLabel || `Total Duration: ${formatDuration(totalDuration)}`}
         </span>
       </div>
 
-      <div className="relative mb-1.5 h-6 w-full overflow-hidden rounded-md border border-[#252a3f] bg-[#161825]">
+      <div className="relative mb-1.5 h-5 w-full overflow-hidden rounded-full border border-[#29231F] bg-[#181411]">
         {items.length === 0 ? (
-          <div className="flex h-full items-center justify-center text-xs text-[#8b90a7]">
+          <div className="flex h-full items-center justify-center text-[11px] text-[#8C8277]">
             No transcript timestamps available for timeline placement
           </div>
         ) : (
@@ -65,7 +65,7 @@ export function TimelineOverview({
                   backgroundColor: col.primary,
                 }}
                 title={`${item.label}: ${formatDuration(item.start)} - ${formatDuration(item.end)}`}
-                className="absolute top-0 flex h-full items-center justify-center overflow-hidden border-r border-white/30 px-1 text-[10px] font-bold text-white opacity-90"
+                className="absolute top-0 flex h-full items-center justify-center overflow-hidden border-r border-[#0B0908]/60 px-1 text-[10px] font-bold text-[#0B0908] opacity-90"
               >
                 <span className="truncate">{item.label}</span>
               </div>
@@ -74,7 +74,7 @@ export function TimelineOverview({
         )}
       </div>
 
-      <div className="mb-2 flex justify-between font-mono text-[10px] text-[#6b7280]">
+      <div className="mb-2 flex justify-between font-mono text-[10px] text-[#7D756C]">
         <span>00:00</span>
         <span>{formatDuration(totalDuration)}</span>
       </div>
@@ -82,19 +82,17 @@ export function TimelineOverview({
       {items.length > 0 && (
         <div className="flex flex-wrap gap-1.5">
           {items.map((item) => {
-            const col = getSegmentColor(item.segmentIndex);
             const range = `${formatDuration(item.start)} - ${formatDuration(item.end)}`;
             return (
               <span
                 key={`legend-${item.id}-${item.start}`}
-                style={{
-                  backgroundColor: col.bg,
-                  borderColor: col.border,
-                  color: col.light,
-                }}
-                className="rounded border px-2 py-0.5 font-mono text-[11px] font-semibold"
+                className="rounded-md border border-[#29231F] bg-[#161310] px-2 py-0.5 font-mono text-[10px] text-[#A49B91]"
               >
-                {item.sourceType === "manual" ? "[MANUAL] " : item.sourceType === "suggested" ? "[SUGGESTED] " : ""}
+                {item.sourceType === "manual"
+                  ? "[MANUAL] "
+                  : item.sourceType === "suggested"
+                    ? "[AI] "
+                    : ""}
                 {item.label}: {range}
                 {item.detailLabel ? ` (${item.detailLabel})` : ""}
               </span>
@@ -109,11 +107,11 @@ export function TimelineOverview({
 export function placementsToTimelineItems(placements: CalculatedPlacement[]) {
   return placements.map((p, idx) => ({
     id: p.clip.id,
-    label: `Clip #${p.clip.id}`,
+    label: `#${idx + 1}`,
     start: p.start,
     end: p.end,
     segmentIndex: p.segment_index ?? idx,
-    sourceType: p.clip.source_type,
-    detailLabel: `${Math.max(0, p.end - p.start).toFixed(1)}s`,
+    sourceType: p.clip.source_type === "manual" ? ("manual" as const) : ("suggested" as const),
+    detailLabel: p.clip.keyword,
   }));
 }
