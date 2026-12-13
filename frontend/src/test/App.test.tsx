@@ -786,4 +786,148 @@ describe("AIdeo Frontend Application", () => {
     fireEvent.click(screen.getByText("Retry Cloud Upload"));
     expect(mockRetry).toHaveBeenCalledTimes(1);
   });
+
+  it("supports mixed-media image/video search, sequence ordering, intro/outro cards, and rendering", async () => {
+    const onSearchManual = vi.fn().mockResolvedValue(undefined);
+    const onComposeMixedMedia = vi.fn().mockResolvedValue(undefined);
+
+    useAppStore.getState().setBrollTargetVideo({
+      videoId: "vid_mm",
+      objectKey: "uploads/vid_mm/original.mp4",
+      filename: "ai_intro.mp4",
+      sizeBytes: 2048,
+      contentType: "video/mp4",
+      previewUrl: "https://b2.example.com/ai_intro.mp4",
+      metadata: { width: 1280, height: 720, fps: 30, total_frames: 300, duration: 10 },
+      isProcessed: false,
+    });
+
+    useAppStore.getState().setManualState("Artificial Intelligence", [
+      {
+        id: 801,
+        media_type: "image",
+        tags: "neural network, ai",
+        duration: 4,
+        duration_formatted: "Image",
+        width: 1920,
+        height: 1080,
+        resolution: "1920×1080",
+        orientation: "landscape",
+        thumbnail_url: "https://cdn.pixabay.com/ai_thumb.jpg",
+        preview_url: "https://cdn.pixabay.com/ai_web.jpg",
+        download_url: "https://cdn.pixabay.com/ai_large.jpg",
+        page_url: "https://pixabay.com/photos/801/",
+        user: "ai_artist",
+        provider: "pixabay",
+        attribution: "Pixabay • ai_artist",
+        keyword: "Artificial Intelligence",
+        source_type: "manual",
+      },
+      {
+        id: 802,
+        media_type: "video",
+        tags: "robot, lab",
+        duration: 6,
+        duration_formatted: "00:06",
+        width: 1920,
+        height: 1080,
+        resolution: "1920×1080",
+        orientation: "landscape",
+        thumbnail_url: "https://cdn.pixabay.com/robot_thumb.jpg",
+        preview_url: "https://cdn.pixabay.com/robot.mp4",
+        download_url: "https://cdn.pixabay.com/robot_hd.mp4",
+        page_url: "https://pixabay.com/videos/802/",
+        user: "robo_cam",
+        provider: "pixabay",
+        attribution: "Pixabay • robo_cam",
+        keyword: "Robotics",
+        source_type: "manual",
+      },
+    ]);
+
+    render(
+      <MemoryRouter initialEntries={["/broll"]}>
+        <Routes>
+          <Route element={<AppLayout />}>
+            <Route
+              path="/broll"
+              element={
+                <BrollPage
+                  handlers={{
+                    onUploadBrollVideo: vi.fn(),
+                    onTranscribe: vi.fn(),
+                    onGenerateKeywords: vi.fn(),
+                    onSearchSuggested: vi.fn(),
+                    onSearchManual,
+                    onSyncPlacements: vi.fn(),
+                    onComposeBroll: vi.fn(),
+                    onComposeMixedMedia,
+                    onRefreshBrollVideoUrl: vi.fn(),
+                  }}
+                />
+              }
+            />
+          </Route>
+        </Routes>
+      </MemoryRouter>
+    );
+
+    // Switch media filter to Images and submit manual search
+    fireEvent.click(screen.getByRole("button", { name: "Images" }));
+    expect(useAppStore.getState().mediaFilter).toBe("image");
+
+    const searchInput = screen.getByLabelText("Manual stock footage search query");
+    fireEvent.change(searchInput, { target: { value: "Robotics" } });
+    fireEvent.click(screen.getByRole("button", { name: "Search" }));
+    await waitFor(() => expect(onSearchManual).toHaveBeenCalledWith("Robotics"));
+
+    // Add both stock image and stock video to Mixed-Media Sequence
+    const seqButtons = screen.getAllByTitle("Add to Mixed-Media Sequence");
+    fireEvent.click(seqButtons[0]); // Adds original + stock image
+    fireEvent.click(seqButtons[1]); // Adds stock video
+
+    expect(useAppStore.getState().timelineSegments.map((s) => s.segment_type)).toEqual([
+      "original_video",
+      "stock_image",
+      "stock_video",
+    ]);
+
+    // Move stock video (index 2) up between original_video and stock_image
+    fireEvent.click(screen.getByLabelText("Move segment 3 up"));
+    expect(useAppStore.getState().timelineSegments.map((s) => s.segment_type)).toEqual([
+      "original_video",
+      "stock_video",
+      "stock_image",
+    ]);
+
+    // Edit segment duration & remove a segment
+    const firstSegId = useAppStore.getState().timelineSegments[0].segment_id;
+    fireEvent.change(screen.getByLabelText(`Duration for segment ${firstSegId}`), {
+      target: { value: "6" },
+    });
+    expect(useAppStore.getState().timelineSegments[0].duration).toBe(6);
+
+    // Configure Intro Card using stock image & enable Thank-You Outro Card
+    fireEvent.click(screen.getByRole("button", { name: "Use as Intro" }));
+    fireEvent.change(screen.getByLabelText("Intro title"), {
+      target: { value: "Introduction to Artificial Intelligence" },
+    });
+    fireEvent.click(screen.getByLabelText("Enable Thank-You Card (Outro)"));
+    fireEvent.change(screen.getByLabelText("Outro title"), {
+      target: { value: "Thank You for Watching" },
+    });
+
+    expect(useAppStore.getState().introConfig.enabled).toBe(true);
+    expect(useAppStore.getState().outroConfig.enabled).toBe(true);
+
+    // Trigger Generate Final Video
+    const genBtn = screen.getByRole("button", { name: /Generate Final Video/i });
+    expect(genBtn).not.toBeDisabled();
+    fireEvent.click(genBtn);
+    expect(onComposeMixedMedia).toHaveBeenCalledTimes(1);
+
+    // Remove one segment
+    fireEvent.click(screen.getByLabelText("Remove segment 3"));
+    expect(useAppStore.getState().timelineSegments).toHaveLength(2);
+  });
 });

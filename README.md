@@ -20,13 +20,14 @@ AIdeo combines real-time human background segmentation with automated AI B-roll 
 - **Single-Pass FFmpeg Streaming:** Streams processed raw BGR frames directly into FFmpeg `stdin` via zero-copy `memoryview`, preserving original AAC audio and scaling oversized 4K inputs safely (`max_dimension=1920`).
 - **Comparison & Export:** Side-by-side Original vs. Processed preview and direct transfer into the AI B-roll Workspace.
 
-### AI B-roll Workspace (`/broll`)
+### AI B-roll & Mixed-Media Workspace (`/broll`)
 - **Input Video Selection:** Automatically detects the processed video from the Editor or accepts a newly uploaded video (`.mp4`, `.mov`, `.avi`).
 - **Step 1 – Video Transcription:** Extracts 16 kHz mono MP3 audio via FFmpeg and generates timestamped segments with **Groq Whisper** (`whisper-large-v3`).
 - **Step 2 – AI Keyword Generation:** Analyzes transcript speech via **Groq LLM** (`openai/gpt-oss-20b`) to extract concrete visual search queries.
-- **Step 3 – Suggested Stock Footage:** Searches the **Pixabay Video API**, matches clips to transcript segments, visualizes timeline placement percentages, and supports inline video preview + multi-clip selection.
-- **Step 4 – Manual Stock Footage Search:** Independent custom query search with persistent multi-clip selection across searches and distinct `[MANUAL]` vs. `[SUGGESTED]` labeling.
-- **Step 5 – B-roll Placement & Timeline:** Interactive combined timeline overview, per-clip start/end timestamp adjustments with automatic overlap partitioning, and FFmpeg cutaway rendering.
+- **Step 3 – Stock Video & Stock Image Search:** Searches the **Pixabay Video & Image APIs** with `All` / `Videos` / `Images` filters, dimensions/orientation badges, creator attribution, inline video/image preview, and pagination.
+- **Introductory & Thank-You Cards:** Optional Intro Title Card (placed first) and customizable Thank-You Outro Card (always placed last), supporting either selected stock background images or solid studio cards with configurable titles, subtitles, fit modes (`cover`/`contain`), and durations.
+- **Mixed-Media Sequence Timeline & FFmpeg Composition:** Unified sequence model supporting `intro_card`, `original_video` slices, `stock_video`, `stock_image`, and `thank_you_card` in any user-defined order. Backend FFmpeg converts images/cards into timed video segments, preserves aspect ratios without distortion (`cover`/`contain`), normalizes resolution/FPS/`yuv420p`, synchronizes original audio cleanly (`anullsrc` for image/card/stock-video segments), uploads the verified MP4 to Backblaze B2, and cleans all temporary job directories.
+  - *Render Free Resource Note:* Sequential FFmpeg mixed-media composition is bounded by `MAX_CONCURRENT_JOBS` and `MAX_VIDEO_DURATION_SECONDS` (default `600s`) with per-job temporary workspaces under `backend/temp/jobs/{job_id}/`.
 
 ### Preview & Settings Workspaces (`/preview`, `/settings`)
 - Side-by-side Original vs. Processed comparison or single-player focus over short-lived presigned B2 stream URLs (with automatic URL refresh support).

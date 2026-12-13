@@ -457,3 +457,27 @@ def test_mixed_media_rejects_corrupt_and_missing_stock_assets(test_context, tmp_
         assert False, "Expected ValueError for missing URL"
     except ValueError:
         pass
+
+    # Verify fallback to thumbnail_url when primary Pixabay CDN URL returns HTTP 429
+    from PIL import Image
+    import urllib.error
+
+    fallback_src = tmp_path / "thumb_fallback.jpg"
+    Image.new("RGB", (320, 180), (40, 160, 90)).save(fallback_src, format="JPEG")
+
+    def fake_stream(url, cached_path, label, timeout=45, min_cached_bytes=1024):
+        if "rate_limited" in url:
+            raise RuntimeError("Failed to download stock image (HTTP 429): Too Many Requests")
+        cached_path.write_bytes(fallback_src.read_bytes())
+        return cached_path
+
+    with patch("core.pipeline._stream_download_url", side_effect=fake_stream):
+        resolved = download_stock_image(
+            {
+                "id": "fb1",
+                "download_url": "https://pixabay.com/get/rate_limited_1280.jpg",
+                "thumbnail_url": "https://cdn.pixabay.com/photo/thumb_150.jpg",
+            },
+            tmp_path,
+        )
+        assert resolved.exists() and resolved.stat().st_size > 0
