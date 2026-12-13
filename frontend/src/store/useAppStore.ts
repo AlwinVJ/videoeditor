@@ -6,7 +6,10 @@ import type {
   HealthResponse,
   JobStatus,
   LimitsConfigResponse,
+  MediaTypeFilter,
   StockClip,
+  TimelineSegment,
+  TitleCardConfig,
   TranscriptSegment,
   VideoMetadata,
 } from "@/types/api";
@@ -76,10 +79,16 @@ interface AppStoreState {
   suggestedClips: StockClip[] | null;
   suggestedError: string | null;
   manualQuery: string;
+  manualPage: number;
   manualClips: StockClip[] | null;
   manualError: string | null;
+  mediaFilter: MediaTypeFilter;
   selectedClips: StockClip[];
   placements: CalculatedPlacement[];
+  timelineSegments: TimelineSegment[];
+  introConfig: TitleCardConfig;
+  outroConfig: TitleCardConfig;
+  previewSegmentId: string | null;
   brollComposeJobId: string | null;
   brollComposeStatus: JobStatus | "idle";
   brollComposeStage: string | null;
@@ -119,11 +128,27 @@ interface AppStoreState {
   }>) => void;
   setKeywordsState: (keywords: string[] | null, error?: string | null) => void;
   setSuggestedState: (clips: StockClip[] | null, error?: string | null) => void;
-  setManualState: (query: string, clips: StockClip[] | null, error?: string | null) => void;
+  setManualState: (
+    query: string,
+    clips: StockClip[] | null,
+    error?: string | null,
+    page?: number
+  ) => void;
+  setMediaFilter: (filter: MediaTypeFilter) => void;
   toggleClipSelection: (clip: StockClip) => void;
   removeSelectedClip: (clipId: number | string) => void;
   setPlacements: (placements: CalculatedPlacement[]) => void;
   updatePlacementTime: (clipId: number | string, start: number, end: number) => void;
+  setIntroConfig: (patch: Partial<TitleCardConfig>) => void;
+  setOutroConfig: (patch: Partial<TitleCardConfig>) => void;
+  setPreviewSegmentId: (segmentId: string | null) => void;
+  setTimelineSegments: (segments: TimelineSegment[]) => void;
+  addTimelineSegment: (segment: Omit<TimelineSegment, "order">, insertAfterIndex?: number) => void;
+  updateTimelineSegment: (segmentId: string, patch: Partial<TimelineSegment>) => void;
+  removeTimelineSegment: (segmentId: string) => void;
+  moveTimelineSegment: (index: number, direction: "up" | "down") => void;
+  reorderTimelineSegments: (fromIndex: number, toIndex: number) => void;
+  initOriginalTimelineSegment: (video: VideoAsset | null) => void;
   setBrollComposeState: (patch: Partial<{
     brollComposeJobId: string | null;
     brollComposeStatus: JobStatus | "idle";
@@ -134,6 +159,38 @@ interface AppStoreState {
     brollComposeUploadRetryable: boolean;
   }>) => void;
   resetAll: () => void;
+}
+
+const defaultIntroConfig: TitleCardConfig = {
+  enabled: false,
+  title: "",
+  subtitle: "",
+  duration: 4,
+  image_url: null,
+  image_id: null,
+  thumbnail_url: null,
+  fit_mode: "cover",
+  background_color: "#14151F",
+  attribution: null,
+  transition: "none",
+};
+
+const defaultOutroConfig: TitleCardConfig = {
+  enabled: false,
+  title: "Thank You for Watching",
+  subtitle: "Like, Share & Subscribe",
+  duration: 4,
+  image_url: null,
+  image_id: null,
+  thumbnail_url: null,
+  fit_mode: "cover",
+  background_color: "#14151F",
+  attribution: null,
+  transition: "none",
+};
+
+function normalizeOrders(segments: TimelineSegment[]): TimelineSegment[] {
+  return segments.map((s, idx) => ({ ...s, order: idx }));
 }
 
 const initialBrollData = {
@@ -148,10 +205,16 @@ const initialBrollData = {
   suggestedClips: null,
   suggestedError: null,
   manualQuery: "",
+  manualPage: 1,
   manualClips: null,
   manualError: null,
+  mediaFilter: "all" as MediaTypeFilter,
   selectedClips: [],
   placements: [],
+  timelineSegments: [] as TimelineSegment[],
+  introConfig: { ...defaultIntroConfig },
+  outroConfig: { ...defaultOutroConfig },
+  previewSegmentId: null as string | null,
   brollComposeJobId: null,
   brollComposeStatus: "idle" as const,
   brollComposeStage: null as string | null,
@@ -253,16 +316,28 @@ export const useAppStore = create<AppStoreState>((set, get) => ({
     set({ keywords, keywordsError: error }),
   setSuggestedState: (suggestedClips, error = null) =>
     set({ suggestedClips, suggestedError: error }),
-  setManualState: (manualQuery, manualClips, error = null) =>
-    set({ manualQuery, manualClips, manualError: error }),
+  setManualState: (manualQuery, manualClips, error = null, manualPage = 1) =>
+    set({ manualQuery, manualClips, manualError: error, manualPage }),
+  setMediaFilter: (mediaFilter) => set({ mediaFilter }),
 
   toggleClipSelection: (clip) => {
     const current = get().selectedClips;
-    const exists = current.some((c) => String(c.id) === String(clip.id));
+    const targetType = clip.media_type || "video";
+    const exists = current.some(
+      (c) => (c.media_type || "video") === targetType && String(c.id) === String(clip.id)
+    );
     if (exists) {
       set({
-        selectedClips: current.filter((c) => String(c.id) !== String(clip.id)),
-        placements: get().placements.filter((p) => String(p.clip.id) !== String(clip.id)),
+        selectedClips: current.filter(
+          (c) => !((c.media_type || "video") === targetType && String(c.id) === String(clip.id))
+        ),
+        placements: get().placements.filter(
+          (p) =>
+            !(
+              (p.clip.media_type || "video") === targetType &&
+              String(p.clip.id) === String(clip.id)
+            )
+        ),
       });
     } else {
       set({ selectedClips: [...current, clip] });
@@ -290,6 +365,94 @@ export const useAppStore = create<AppStoreState>((set, get) => ({
           : p
       ),
     }),
+
+  setIntroConfig: (patch) =>
+    set({ introConfig: { ...get().introConfig, ...patch } }),
+  setOutroConfig: (patch) =>
+    set({ outroConfig: { ...get().outroConfig, ...patch } }),
+  setPreviewSegmentId: (previewSegmentId) => set({ previewSegmentId }),
+  setTimelineSegments: (segments) => set({ timelineSegments: normalizeOrders(segments) }),
+
+  addTimelineSegment: (segment, insertAfterIndex) => {
+    const current = [...get().timelineSegments];
+    const nextSeg: TimelineSegment = { ...segment, order: current.length };
+    if (
+      typeof insertAfterIndex === "number" &&
+      insertAfterIndex >= -1 &&
+      insertAfterIndex < current.length
+    ) {
+      current.splice(insertAfterIndex + 1, 0, nextSeg);
+    } else {
+      current.push(nextSeg);
+    }
+    set({
+      timelineSegments: normalizeOrders(current),
+      previewSegmentId: nextSeg.segment_id,
+    });
+  },
+
+  updateTimelineSegment: (segmentId, patch) =>
+    set({
+      timelineSegments: get().timelineSegments.map((s) =>
+        s.segment_id === segmentId ? { ...s, ...patch } : s
+      ),
+    }),
+
+  removeTimelineSegment: (segmentId) => {
+    const filtered = get().timelineSegments.filter((s) => s.segment_id !== segmentId);
+    set({
+      timelineSegments: normalizeOrders(filtered),
+      previewSegmentId:
+        get().previewSegmentId === segmentId
+          ? filtered[0]?.segment_id ?? null
+          : get().previewSegmentId,
+    });
+  },
+
+  moveTimelineSegment: (index, direction) => {
+    const target = direction === "up" ? index - 1 : index + 1;
+    get().reorderTimelineSegments(index, target);
+  },
+
+  reorderTimelineSegments: (fromIndex, toIndex) => {
+    const list = [...get().timelineSegments];
+    if (
+      fromIndex < 0 ||
+      toIndex < 0 ||
+      fromIndex >= list.length ||
+      toIndex >= list.length ||
+      fromIndex === toIndex
+    ) {
+      return;
+    }
+    const [moved] = list.splice(fromIndex, 1);
+    list.splice(toIndex, 0, moved);
+    set({ timelineSegments: normalizeOrders(list) });
+  },
+
+  initOriginalTimelineSegment: (video) => {
+    if (!video) return;
+    const dur = Math.max(1, Number((video.metadata?.duration ?? 5).toFixed(1)));
+    const seg: TimelineSegment = {
+      segment_id: `orig_${Date.now().toString(36)}_${Math.random().toString(36).slice(2, 6)}`,
+      segment_type: "original_video",
+      order: 0,
+      source_asset_id: video.videoId,
+      source_url: video.previewUrl,
+      title: video.filename,
+      start_time: 0,
+      duration: dur,
+      width: video.metadata?.width ?? null,
+      height: video.metadata?.height ?? null,
+      fit_mode: "contain",
+      transition: "none",
+      provider: "uploaded",
+    };
+    set({
+      timelineSegments: [seg],
+      previewSegmentId: seg.segment_id,
+    });
+  },
 
   setBrollComposeState: (patch) => set(patch),
 
