@@ -21,7 +21,10 @@ import { VideoDropzone } from "@/components/upload/VideoDropzone";
 import { VideoPlayer } from "@/components/preview/VideoPlayer";
 import { StockClipCard } from "@/components/broll/StockClipCard";
 import { TimelineOverview, placementsToTimelineItems } from "@/components/broll/TimelineOverview";
+import { TitleCardsPanel } from "@/components/broll/TitleCardsPanel";
+import { MixedMediaTimelineBuilder } from "@/components/broll/MixedMediaTimelineBuilder";
 import { useAppStore } from "@/store/useAppStore";
+import type { MediaTypeFilter, StockClip } from "@/types/api";
 import { formatDuration, formatUploadLimitLabel } from "@/utils/format";
 
 export interface BrollActionHandlers {
@@ -30,9 +33,10 @@ export interface BrollActionHandlers {
   onTranscribe: () => Promise<void>;
   onGenerateKeywords: () => Promise<void>;
   onSearchSuggested: () => Promise<void>;
-  onSearchManual: (query: string) => Promise<void>;
+  onSearchManual: (query: string, page?: number) => Promise<void>;
   onSyncPlacements: () => Promise<void>;
   onComposeBroll: () => Promise<void>;
+  onComposeMixedMedia?: () => Promise<void>;
   onRetryBrollUpload?: () => Promise<void>;
   onRefreshBrollVideoUrl: () => Promise<void>;
 }
@@ -63,10 +67,16 @@ export function BrollPage({ handlers }: { handlers?: BrollActionHandlers }) {
     suggestedClips,
     suggestedError,
     manualQuery,
+    manualPage,
     manualClips,
     manualError,
+    mediaFilter,
     selectedClips,
     placements,
+    timelineSegments,
+    introConfig,
+    outroConfig,
+    previewSegmentId,
     brollComposeStatus,
     brollComposeStage,
     brollComposeProgress,
@@ -74,9 +84,19 @@ export function BrollPage({ handlers }: { handlers?: BrollActionHandlers }) {
     brollComposeError,
     brollComposeUploadRetryable,
     setBrollTargetVideo,
+    setMediaFilter,
     toggleClipSelection,
     removeSelectedClip,
     updatePlacementTime,
+    setIntroConfig,
+    setOutroConfig,
+    setPreviewSegmentId,
+    addTimelineSegment,
+    updateTimelineSegment,
+    removeTimelineSegment,
+    moveTimelineSegment,
+    reorderTimelineSegments,
+    initOriginalTimelineSegment,
   } = useAppStore();
 
   const activeLimits = limitsConfig ?? backendHealth?.limits;
@@ -95,7 +115,80 @@ export function BrollPage({ handlers }: { handlers?: BrollActionHandlers }) {
   const isComposing =
     brollComposeStatus === "queued" || brollComposeStatus === "processing";
 
-  const selectedIds = new Set(selectedClips.map((c) => String(c.id)));
+  const selectedKeys = new Set(
+    selectedClips.map((c) => `${c.media_type || "video"}:${String(c.id)}`)
+  );
+  const hasMixedMediaSequence =
+    timelineSegments.length > 0 || introConfig.enabled || outroConfig.enabled;
+
+  const handleAddClipToSequence = (clip: StockClip) => {
+    if (timelineSegments.length === 0 && activeVideo) {
+      initOriginalTimelineSegment(activeVideo);
+    }
+    const isImage = clip.media_type === "image";
+    const defaultDur = isImage
+      ? 4.0
+      : Math.max(1.0, Math.min(10.0, Number(clip.duration) || 4.0));
+    addTimelineSegment({
+      segment_id: `seg_${isImage ? "img" : "vid"}_${clip.id}_${Date.now().toString(36)}`,
+      segment_type: isImage ? "stock_image" : "stock_video",
+      source_asset_id: String(clip.id),
+      source_url: clip.download_url || clip.preview_url,
+      thumbnail_url: clip.thumbnail_url || clip.preview_url,
+      title: clip.keyword || (isImage ? "Stock Image" : "Stock Video"),
+      start_time: 0,
+      duration: defaultDur,
+      width: clip.width,
+      height: clip.height,
+      fit_mode: "cover",
+      transition: "none",
+      provider: clip.provider || "pixabay",
+      attribution: clip.attribution || (clip.user ? `Pixabay • ${clip.user}` : "Pixabay"),
+      keyword: clip.keyword,
+    });
+  };
+
+  const handleAddOriginalSegment = () => {
+    if (!activeVideo) return;
+    const dur = Math.max(1, Number((activeVideo.metadata?.duration ?? 4).toFixed(1)));
+    addTimelineSegment({
+      segment_id: `orig_${Date.now().toString(36)}_${Math.random().toString(36).slice(2, 5)}`,
+      segment_type: "original_video",
+      source_asset_id: activeVideo.videoId,
+      source_url: activeVideo.previewUrl,
+      title: activeVideo.filename,
+      start_time: 0,
+      duration: dur,
+      width: activeVideo.metadata?.width ?? null,
+      height: activeVideo.metadata?.height ?? null,
+      fit_mode: "contain",
+      transition: "none",
+      provider: "uploaded",
+    });
+  };
+
+  const handleUseAsIntro = (clip: StockClip) => {
+    setIntroConfig({
+      enabled: true,
+      title: introConfig.title || activeVideo?.filename.replace(/\.[^.]+$/, "") || "Welcome",
+      image_url: clip.download_url || clip.preview_url,
+      image_id: String(clip.id),
+      thumbnail_url: clip.thumbnail_url || clip.preview_url,
+      attribution: clip.attribution || (clip.user ? `Pixabay • ${clip.user}` : "Pixabay"),
+    });
+    setPreviewSegmentId("__intro__");
+  };
+
+  const handleUseAsOutro = (clip: StockClip) => {
+    setOutroConfig({
+      enabled: true,
+      image_url: clip.download_url || clip.preview_url,
+      image_id: String(clip.id),
+      thumbnail_url: clip.thumbnail_url || clip.preview_url,
+      attribution: clip.attribution || (clip.user ? `Pixabay • ${clip.user}` : "Pixabay"),
+    });
+    setPreviewSegmentId("__outro__");
+  };
 
   const handleUpload = async (file: File) => {
     setUploadError(null);
@@ -324,6 +417,14 @@ export function BrollPage({ handlers }: { handlers?: BrollActionHandlers }) {
               </div>
             )}
           </Card>
+
+          <TitleCardsPanel
+            intro={introConfig}
+            outro={outroConfig}
+            disabled={isComposing}
+            onChangeIntro={setIntroConfig}
+            onChangeOutro={setOutroConfig}
+          />
         </div>
 
         {/* RIGHT COLUMN (Large Video Stage + Step 3 Choose B-roll Clips + Timeline + Bottom CTA) */}
@@ -375,31 +476,60 @@ export function BrollPage({ handlers }: { handlers?: BrollActionHandlers }) {
               </form>
             </div>
 
-            {/* Tab Switcher: AI Suggested vs Manual Search */}
+            {/* Tab Switcher + Media Type Filter (All | Videos | Images) */}
             <div className="flex flex-wrap items-center justify-between gap-2 border-b border-[#1E202E] pb-3">
-              <div className="inline-flex rounded-lg border border-[#222436] bg-[#0E0F17] p-0.5">
-                <button
-                  type="button"
-                  onClick={() => setClipTab("suggested")}
-                  className={`rounded-md px-3 py-1 text-xs font-medium transition-colors ${
-                    clipTab === "suggested"
-                      ? "bg-[#6D4AFF] text-white"
-                      : "text-[#8D91A5] hover:text-white"
-                  }`}
+              <div className="flex flex-wrap items-center gap-2">
+                <div className="inline-flex rounded-lg border border-[#222436] bg-[#0E0F17] p-0.5">
+                  <button
+                    type="button"
+                    onClick={() => setClipTab("suggested")}
+                    className={`rounded-md px-3 py-1 text-xs font-medium transition-colors ${
+                      clipTab === "suggested"
+                        ? "bg-[#6D4AFF] text-white"
+                        : "text-[#8D91A5] hover:text-white"
+                    }`}
+                  >
+                    AI Suggested {suggestedClips ? `(${suggestedClips.length})` : ""}
+                  </button>
+                  <button
+                    type="button"
+                    onClick={() => setClipTab("manual")}
+                    className={`rounded-md px-3 py-1 text-xs font-medium transition-colors ${
+                      clipTab === "manual"
+                        ? "bg-[#6D4AFF] text-white"
+                        : "text-[#8D91A5] hover:text-white"
+                    }`}
+                  >
+                    Manual Results {manualClips ? `(${manualClips.length})` : ""}
+                  </button>
+                </div>
+
+                <div
+                  role="group"
+                  aria-label="Media type filter"
+                  className="inline-flex rounded-lg border border-[#222436] bg-[#0E0F17] p-0.5"
                 >
-                  AI Suggested {suggestedClips ? `(${suggestedClips.length})` : ""}
-                </button>
-                <button
-                  type="button"
-                  onClick={() => setClipTab("manual")}
-                  className={`rounded-md px-3 py-1 text-xs font-medium transition-colors ${
-                    clipTab === "manual"
-                      ? "bg-[#6D4AFF] text-white"
-                      : "text-[#8D91A5] hover:text-white"
-                  }`}
-                >
-                  Manual Results {manualClips ? `(${manualClips.length})` : ""}
-                </button>
+                  {(
+                    [
+                      { value: "all", label: "All" },
+                      { value: "video", label: "Videos" },
+                      { value: "image", label: "Images" },
+                    ] as { value: MediaTypeFilter; label: string }[]
+                  ).map((opt) => (
+                    <button
+                      key={opt.value}
+                      type="button"
+                      onClick={() => setMediaFilter(opt.value)}
+                      className={`rounded-md px-2.5 py-1 text-[11px] font-medium transition-colors ${
+                        mediaFilter === opt.value
+                          ? "bg-[#1E2238] text-white"
+                          : "text-[#8D91A5] hover:text-white"
+                      }`}
+                    >
+                      {opt.label}
+                    </button>
+                  ))}
+                </div>
               </div>
 
               {clipTab === "suggested" && (
@@ -465,12 +595,17 @@ export function BrollPage({ handlers }: { handlers?: BrollActionHandlers }) {
                     <div className="grid gap-3 sm:grid-cols-2">
                       {suggestedClips.map((clip, idx) => (
                         <StockClipCard
-                          key={`sug-${clip.id}`}
+                          key={`sug-${clip.media_type || "video"}-${clip.id}`}
                           clip={clip}
                           index={idx}
-                          isSelected={selectedIds.has(String(clip.id))}
+                          isSelected={selectedKeys.has(
+                            `${clip.media_type || "video"}:${String(clip.id)}`
+                          )}
                           totalVideoDuration={totalDuration}
                           onToggleSelect={handleToggleClip}
+                          onAddToSequence={handleAddClipToSequence}
+                          onUseAsIntro={clip.media_type === "image" ? handleUseAsIntro : undefined}
+                          onUseAsOutro={clip.media_type === "image" ? handleUseAsOutro : undefined}
                         />
                       ))}
                     </div>
@@ -489,30 +624,73 @@ export function BrollPage({ handlers }: { handlers?: BrollActionHandlers }) {
 
                 {manualClips === null ? (
                   <div className="rounded-xl border border-dashed border-[#2B2E45] bg-[#0E0F17] px-4 py-8 text-center text-xs text-[#8D91A5]">
-                    Enter any topic in the search box above (e.g., &ldquo;coffee shop&rdquo;,
-                    &ldquo;city drone&rdquo;) to pick custom B-roll clips. Multi-search keeps all previously selected clips.
+                    Enter any topic in the search box above (e.g., &ldquo;Artificial Intelligence&rdquo;,
+                    &ldquo;Robotics&rdquo;, &ldquo;Nature&rdquo;) to find stock videos or images.
                   </div>
                 ) : manualClips.length === 0 ? (
                   <div className="rounded-xl border border-dashed border-[#2B2E45] bg-[#0E0F17] px-4 py-6 text-center text-xs text-[#8D91A5]">
-                    No matching stock footage found for &ldquo;{manualQuery}&rdquo;.
+                    No matching stock media found for &ldquo;{manualQuery}&rdquo;.
                   </div>
                 ) : (
-                  <div className="grid gap-3 sm:grid-cols-2">
-                    {manualClips.map((clip, idx) => (
-                      <StockClipCard
-                        key={`man-${clip.id}`}
-                        clip={clip}
-                        index={idx}
-                        isSelected={selectedIds.has(String(clip.id))}
-                        totalVideoDuration={totalDuration}
-                        onToggleSelect={handleToggleClip}
-                      />
-                    ))}
+                  <div className="space-y-3">
+                    <div className="grid gap-3 sm:grid-cols-2">
+                      {manualClips.map((clip, idx) => (
+                        <StockClipCard
+                          key={`man-${clip.media_type || "video"}-${clip.id}`}
+                          clip={clip}
+                          index={idx}
+                          isSelected={selectedKeys.has(
+                            `${clip.media_type || "video"}:${String(clip.id)}`
+                          )}
+                          totalVideoDuration={totalDuration}
+                          onToggleSelect={handleToggleClip}
+                          onAddToSequence={handleAddClipToSequence}
+                          onUseAsIntro={clip.media_type === "image" ? handleUseAsIntro : undefined}
+                          onUseAsOutro={clip.media_type === "image" ? handleUseAsOutro : undefined}
+                        />
+                      ))}
+                    </div>
+                    {manualQuery && (
+                      <div className="flex justify-center">
+                        <Button
+                          type="button"
+                          variant="outline"
+                          size="sm"
+                          disabled={manualLoading}
+                          onClick={async () => {
+                            if (!handlers) return;
+                            setManualLoading(true);
+                            try {
+                              await handlers.onSearchManual(manualQuery, manualPage + 1);
+                            } finally {
+                              setManualLoading(false);
+                            }
+                          }}
+                        >
+                          {manualLoading ? "Loading..." : "Load More Results"}
+                        </Button>
+                      </div>
+                    )}
                   </div>
                 )}
               </div>
             )}
           </Card>
+
+          <MixedMediaTimelineBuilder
+            activeVideo={activeVideo}
+            segments={timelineSegments}
+            intro={introConfig}
+            outro={outroConfig}
+            previewSegmentId={previewSegmentId}
+            disabled={isComposing}
+            onSelectPreview={setPreviewSegmentId}
+            onAddOriginalSegment={handleAddOriginalSegment}
+            onUpdateSegment={updateTimelineSegment}
+            onRemoveSegment={removeTimelineSegment}
+            onMoveSegment={moveTimelineSegment}
+            onReorderSegments={reorderTimelineSegments}
+          />
 
           {/* Selected Timeline Placement Controls */}
           {selectedClips.length > 0 && (
@@ -636,8 +814,18 @@ export function BrollPage({ handlers }: { handlers?: BrollActionHandlers }) {
                 )}
                 <Button
                   variant="primary"
-                  disabled={selectedClips.length === 0 || !activeVideo || isComposing}
-                  onClick={() => handlers?.onComposeBroll()}
+                  disabled={
+                    (!hasMixedMediaSequence && selectedClips.length === 0) ||
+                    !activeVideo ||
+                    isComposing
+                  }
+                  onClick={() => {
+                    if (hasMixedMediaSequence && handlers?.onComposeMixedMedia) {
+                      handlers.onComposeMixedMedia();
+                    } else {
+                      handlers?.onComposeBroll();
+                    }
+                  }}
                 >
                   <Play className="h-3.5 w-3.5 fill-current" />
                   {isComposing
@@ -646,7 +834,9 @@ export function BrollPage({ handlers }: { handlers?: BrollActionHandlers }) {
                       : brollComposeStage === "verifying"
                         ? "Verifying upload..."
                         : `Generating (${brollComposeProgress}%)...`
-                    : "Generate B-roll"}
+                    : hasMixedMediaSequence
+                      ? "Generate Final Video"
+                      : "Generate B-roll"}
                 </Button>
               </div>
             </div>

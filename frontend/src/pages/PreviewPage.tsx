@@ -107,8 +107,8 @@ export function PreviewPage({ handlers }: { handlers?: PreviewActionHandlers }) 
       {brollOutputVideo && (
         <StatusBanner
           variant="success"
-          title="B-roll Video Generated Successfully!"
-          description="Your selected stock footage cutaways have been rendered onto the timeline."
+          title="Video Generated Successfully!"
+          description="Your selected mixed-media sequence and B-roll assets have been rendered into the final video."
         />
       )}
 
