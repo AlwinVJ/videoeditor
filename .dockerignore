@@ -1,0 +1,52 @@
+# Git & repository metadata
+.git/
+.gitignore
+
+# Local secrets & environment files
+.env
+.env.*
+backend/.env
+backend/.env.*
+frontend/.env
+frontend/.env.*
+!.env.example
+!backend/.env.example
+!frontend/.env.example
+
+# Python environments & caches
+.venv/
+venv/
+env/
+backend/.venv/
+backend/venv/
+backend/env/
+__pycache__/
+*.py[cod]
+.pytest_cache/
+*.egg-info/
+
+# Frontend dependencies & build output
+frontend/node_modules/
+frontend/dist/
+frontend/.vite/
+frontend/*.tsbuildinfo
+node_modules/
+
+# Ephemeral media, temp workspaces & logs
+temp/
+backend/temp/*
+!backend/temp/.gitkeep
+*.mp4
+*.mov
+*.avi
+*.mp3
+*.wav
+*.log
+
+# Documentation & IDE configs
+docs/
+README.md
+.vscode/
+.idea/
+.DS_Store
+Thumbs.db
