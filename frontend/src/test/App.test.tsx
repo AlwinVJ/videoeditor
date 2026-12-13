@@ -1194,10 +1194,10 @@ describe("AIdeo Frontend Application", () => {
       </MemoryRouter>
     );
 
-    const collapseBtn = screen.getByRole("button", { name: "Collapse sidebar" });
-    expect(collapseBtn).toHaveAttribute("aria-expanded", "true");
-    fireEvent.click(collapseBtn);
-    const expandBtn = screen.getByRole("button", { name: "Expand sidebar" });
-    expect(expandBtn).toHaveAttribute("aria-expanded", "false");
+    expect(screen.getByRole("complementary", { name: "Sidebar" })).toBeInTheDocument();
+    expect(screen.queryByRole("button", { name: /Collapse sidebar|Expand sidebar|Toggle navigation/i })).not.toBeInTheDocument();
+    for (const label of ["Dashboard", "Video Editor", "AI B-roll", "Preview", "About"]) {
+      expect(screen.getByRole("link", { name: label })).toBeInTheDocument();
+    }
   });
 });

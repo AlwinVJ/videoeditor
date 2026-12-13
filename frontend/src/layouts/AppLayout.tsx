@@ -1,5 +1,5 @@
 import { useEffect, useState } from "react";
-import { NavLink, Outlet, useLocation } from "react-router-dom";
+import { NavLink, Outlet } from "react-router-dom";
 import { useShallow } from "zustand/react/shallow";
 import {
   Clapperboard,
@@ -7,9 +7,6 @@ import {
   Home,
   Info,
   Layers,
-  Menu,
-  PanelLeftClose,
-  PanelLeftOpen,
   PlaySquare,
   Trash2,
   X,
@@ -38,10 +35,7 @@ const NAV_ITEMS = [
 ];
 
 export function AppLayout() {
-  const [mobileOpen, setMobileOpen] = useState(false);
-  const [sidebarCollapsed, setSidebarCollapsed] = useState(false);
   const [clearConfirmOpen, setClearConfirmOpen] = useState(false);
-  const location = useLocation();
   const { clearVideoWorkspace } = useClearVideoWorkspace();
   const {
     setBackendHealth,
@@ -82,19 +76,6 @@ export function AppLayout() {
   );
 
   useEffect(() => {
-    setMobileOpen(false);
-  }, [location.pathname]);
-
-  useEffect(() => {
-    if (!mobileOpen) return;
-    const onKeyDown = (e: KeyboardEvent) => {
-      if (e.key === "Escape") setMobileOpen(false);
-    };
-    window.addEventListener("keydown", onKeyDown);
-    return () => window.removeEventListener("keydown", onKeyDown);
-  }, [mobileOpen]);
-
-  useEffect(() => {
     let active = true;
     const run = async () => {
       try {
@@ -115,7 +96,7 @@ export function AppLayout() {
           setLimitsConfig(limitsRes.value);
         }
       } catch {
-        // Handled cleanly in healthRes fallback
+        // Handled silently; UI renders standardized errors on active failures
       }
     };
     run();
@@ -158,198 +139,142 @@ export function AppLayout() {
     }
   };
 
-  const renderSidebarContent = (collapsed: boolean) => (
-    <div
-      className={cn(
-        "flex h-full flex-col justify-between py-5",
-        collapsed ? "px-2.5" : "px-4"
-      )}
-    >
-      <div className="space-y-7">
-        {/* Official AIdeo Brand Lockup */}
-        <div
-          className={cn(
-            "flex items-center",
-            collapsed ? "flex-col gap-2.5" : "justify-between gap-2 px-1"
-          )}
-        >
-          <NavLink
-            to="/"
-            aria-label="AIdeo Home"
-            onClick={() => setMobileOpen(false)}
-            className={cn(
-              "flex items-center rounded-md focus:outline-none focus-visible:ring-1 focus-visible:ring-[#FF8847]",
-              collapsed ? "justify-center p-1" : "px-1"
-            )}
-          >
-            <AideoLogo variant={collapsed ? "symbol" : "full"} size="md" />
-          </NavLink>
+  const openClearModal = () => {
+    setVideoDeletingState({ videoDeleteError: null });
+    setClearConfirmOpen(true);
+  };
 
-          <button
-            type="button"
-            onClick={() => setSidebarCollapsed((prev) => !prev)}
-            aria-label={collapsed ? "Expand sidebar" : "Collapse sidebar"}
-            aria-expanded={!collapsed}
-            title={collapsed ? "Expand sidebar" : "Collapse sidebar"}
-            className="hidden h-7 w-7 shrink-0 items-center justify-center rounded-md text-[#7D756C] transition-colors hover:bg-[#1B1714] hover:text-[#F2EEE8] lg:inline-flex"
-          >
-            {collapsed ? (
-              <PanelLeftOpen className="h-4 w-4" />
-            ) : (
-              <PanelLeftClose className="h-4 w-4" />
-            )}
-          </button>
-        </div>
-
-        {/* Primary Navigation Links */}
-        <nav aria-label="Primary navigation" className="space-y-1">
-          {NAV_ITEMS.map((item) => {
-            const Icon = item.icon;
-            return (
+  return (
+    <div className="flex min-h-screen flex-col bg-[#0B0908] text-[#F2EEE8] lg:flex-row">
+      {/* Permanently Visible Sidebar (Responsive across desktop and mobile without collapse/close) */}
+      <aside
+        aria-label="Sidebar"
+        className="w-full shrink-0 border-b border-[#211C18] bg-[#100E0C] lg:sticky lg:top-0 lg:h-screen lg:w-60 lg:border-b-0 lg:border-r"
+      >
+        <div className="flex h-full flex-col justify-between gap-3 px-4 py-3.5 lg:gap-0 lg:py-5">
+          <div className="space-y-3 lg:space-y-7">
+            {/* Official AIdeo Brand Lockup + Compact Mobile Clear Action */}
+            <div className="flex items-center justify-between gap-2 px-1">
               <NavLink
-                key={item.to}
-                to={item.to}
-                end={item.to === "/"}
-                title={item.label}
-                aria-label={item.label}
-                onClick={() => setMobileOpen(false)}
-                className={({ isActive }) =>
-                  cn(
-                    "group flex items-center rounded-lg border py-2.5 text-sm font-medium transition-colors",
-                    collapsed ? "justify-center px-2" : "gap-3 px-3",
-                    isActive
-                      ? "border-[#29231F] bg-[#1B1714] text-[#F2EEE8]"
-                      : "border-transparent text-[#A49B91] hover:bg-[#161310] hover:text-[#F2EEE8]"
-                  )
-                }
+                to="/"
+                aria-label="AIdeo Home"
+                className="flex items-center rounded-md px-1 focus:outline-none focus-visible:ring-1 focus-visible:ring-[#FF8847]"
               >
-                {({ isActive }) => (
-                  <>
-                    <Icon
-                      className={cn(
-                        "h-4 w-4 shrink-0 transition-colors",
-                        isActive ? "text-[#FF8847]" : "text-[#7D756C] group-hover:text-[#A49B91]"
-                      )}
-                    />
-                    {!collapsed && <span className="truncate">{item.label}</span>}
-                  </>
-                )}
+                <AideoLogo variant="full" size="md" />
               </NavLink>
-            );
-          })}
-        </nav>
-      </div>
 
-      {/* Bottom Workspace Indicator */}
-      {hasWorkspaceVideo && activeWorkspaceVideo && (
-        <div className="border-t border-[#211C18] pt-4">
-          <div className="space-y-2.5">
-            <div
-              className={cn(
-                "flex items-center",
-                collapsed ? "justify-center" : "gap-2.5 px-1"
-              )}
-            >
-              <div
-                title={activeWorkspaceVideo.filename}
-                className="relative h-8 w-11 shrink-0 overflow-hidden rounded border border-[#29231F] bg-[#181411]"
-              >
-                {displaySourceVideo?.previewUrl ? (
-                  <video
-                    src={displaySourceVideo.previewUrl}
-                    muted
-                    playsInline
-                    preload="metadata"
-                    className="h-full w-full object-cover opacity-85"
-                  />
-                ) : (
-                  <div className="flex h-full w-full items-center justify-center text-[#7D756C]">
-                    <Film className="h-3.5 w-3.5" />
-                  </div>
-                )}
-              </div>
-              {!collapsed && (
-                <div className="min-w-0 flex-1">
-                  <div
-                    className="truncate text-xs font-medium text-[#F2EEE8]"
-                    title={activeWorkspaceVideo.filename}
-                  >
-                    {activeWorkspaceVideo.filename.replace(/\.[^.]+$/, "")}
-                  </div>
-                  <div className="font-mono text-[10px] uppercase tracking-wider text-[#8C8277]">
-                    {workspaceStatusText}
-                    {typeof workspaceDuration === "number" && workspaceDuration > 0
-                      ? ` · ${formatDuration(workspaceDuration)}`
-                      : ""}
-                  </div>
-                </div>
+              {hasWorkspaceVideo && activeWorkspaceVideo && (
+                <Button
+                  variant="danger"
+                  size="sm"
+                  className="rounded-lg lg:hidden"
+                  disabled={!canClearWorkspace}
+                  aria-label="Clear Video"
+                  title={`Clear Video (${activeWorkspaceVideo.filename})`}
+                  onClick={openClearModal}
+                >
+                  <Trash2 className="h-3.5 w-3.5" />
+                  <span>{videoDeleting ? "Deleting..." : "Clear Video"}</span>
+                </Button>
               )}
             </div>
 
-            <Button
-              variant="danger"
-              size="sm"
-              className={cn("w-full rounded-lg", collapsed && "px-0")}
-              disabled={!canClearWorkspace}
-              aria-label="Clear Video"
-              title={`Clear Video (${activeWorkspaceVideo.filename})`}
-              onClick={() => {
-                setMobileOpen(false);
-                setVideoDeletingState({ videoDeleteError: null });
-                setClearConfirmOpen(true);
-              }}
+            {/* Primary Navigation Links — Always Visible */}
+            <nav
+              aria-label="Primary navigation"
+              className="flex flex-wrap gap-1.5 lg:flex-col lg:space-y-1 lg:gap-0"
             >
-              <Trash2 className="h-3.5 w-3.5" />
-              {!collapsed && (videoDeleting ? "Deleting..." : "Clear Video")}
-            </Button>
+              {NAV_ITEMS.map((item) => {
+                const Icon = item.icon;
+                return (
+                  <NavLink
+                    key={item.to}
+                    to={item.to}
+                    end={item.to === "/"}
+                    className={({ isActive }) =>
+                      cn(
+                        "group flex items-center gap-2 rounded-lg border px-2.5 py-2 text-xs font-medium lg:gap-3 lg:px-3 lg:py-2.5 lg:text-sm",
+                        isActive
+                          ? "border-[#29231F] bg-[#1B1714] text-[#F2EEE8]"
+                          : "border-transparent text-[#A49B91] hover:bg-[#161310] hover:text-[#F2EEE8]"
+                      )
+                    }
+                  >
+                    {({ isActive }) => (
+                      <>
+                        <Icon
+                          className={cn(
+                            "h-3.5 w-3.5 shrink-0 lg:h-4 lg:w-4",
+                            isActive
+                              ? "text-[#FF8847]"
+                              : "text-[#7D756C] group-hover:text-[#A49B91]"
+                          )}
+                        />
+                        <span className="truncate">{item.label}</span>
+                      </>
+                    )}
+                  </NavLink>
+                );
+              })}
+            </nav>
           </div>
-        </div>
-      )}
-    </div>
-  );
 
-  return (
-    <div className="min-h-screen bg-[#0B0908] text-[#F2EEE8] lg:flex">
-      {/* Persistent Left Sidebar (Desktop) */}
-      <aside
-        className={cn(
-          "hidden shrink-0 border-r border-[#211C18] bg-[#100E0C] transition-[width] duration-200 lg:sticky lg:top-0 lg:block lg:h-screen",
-          sidebarCollapsed ? "lg:w-[76px]" : "lg:w-60"
-        )}
-      >
-        {renderSidebarContent(sidebarCollapsed)}
+          {/* Bottom Workspace Indicator (Desktop Sidebar) */}
+          {hasWorkspaceVideo && activeWorkspaceVideo && (
+            <div className="hidden border-t border-[#211C18] pt-4 lg:block">
+              <div className="space-y-2.5">
+                <div className="flex items-center gap-2.5 px-1">
+                  <div
+                    title={activeWorkspaceVideo.filename}
+                    className="relative h-8 w-11 shrink-0 overflow-hidden rounded border border-[#29231F] bg-[#181411]"
+                  >
+                    {displaySourceVideo?.previewUrl ? (
+                      <video
+                        src={displaySourceVideo.previewUrl}
+                        muted
+                        playsInline
+                        preload="metadata"
+                        className="h-full w-full object-cover opacity-85"
+                      />
+                    ) : (
+                      <div className="flex h-full w-full items-center justify-center text-[#7D756C]">
+                        <Film className="h-3.5 w-3.5" />
+                      </div>
+                    )}
+                  </div>
+                  <div className="min-w-0 flex-1">
+                    <div
+                      className="truncate text-xs font-medium text-[#F2EEE8]"
+                      title={activeWorkspaceVideo.filename}
+                    >
+                      {activeWorkspaceVideo.filename.replace(/\.[^.]+$/, "")}
+                    </div>
+                    <div className="font-mono text-[10px] uppercase tracking-wider text-[#8C8277]">
+                      {workspaceStatusText}
+                      {typeof workspaceDuration === "number" && workspaceDuration > 0
+                        ? ` · ${formatDuration(workspaceDuration)}`
+                        : ""}
+                    </div>
+                  </div>
+                </div>
+
+                <Button
+                  variant="danger"
+                  size="sm"
+                  className="w-full rounded-lg"
+                  disabled={!canClearWorkspace}
+                  aria-label="Clear Video"
+                  title={`Clear Video (${activeWorkspaceVideo.filename})`}
+                  onClick={openClearModal}
+                >
+                  <Trash2 className="h-3.5 w-3.5" />
+                  {videoDeleting ? "Deleting..." : "Clear Video"}
+                </Button>
+              </div>
+            </div>
+          )}
+        </div>
       </aside>
-
-      {/* Mobile Header */}
-      <header className="sticky top-0 z-50 flex items-center justify-between border-b border-[#211C18] bg-[#100E0C] px-4 py-3 lg:hidden">
-        <NavLink to="/" aria-label="AIdeo Home" className="flex items-center">
-          <AideoLogo variant="full" size="sm" />
-        </NavLink>
-        <button
-          type="button"
-          aria-label="Toggle navigation menu"
-          aria-expanded={mobileOpen}
-          onClick={() => setMobileOpen((v) => !v)}
-          className="rounded-lg border border-[#29231F] bg-[#161310] p-2 text-[#F2EEE8]"
-        >
-          {mobileOpen ? <X className="h-5 w-5" /> : <Menu className="h-5 w-5" />}
-        </button>
-      </header>
-
-      {/* Mobile Collapsible Navigation Drawer */}
-      {mobileOpen && (
-        <div
-          className="fixed inset-x-0 bottom-0 top-[57px] z-40 bg-black/75 lg:hidden"
-          onClick={() => setMobileOpen(false)}
-        >
-          <div
-            className="h-full w-64 border-r border-[#211C18] bg-[#100E0C]"
-            onClick={(e) => e.stopPropagation()}
-          >
-            {renderSidebarContent(false)}
-          </div>
-        </div>
-      )}
 
       {/* Main Content Stage */}
       <div className="flex min-w-0 flex-1 flex-col">
