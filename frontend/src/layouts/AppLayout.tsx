@@ -5,6 +5,7 @@ import {
   Clapperboard,
   Film,
   Home,
+  Info,
   Layers,
   Menu,
   PanelLeftClose,
@@ -33,6 +34,7 @@ const NAV_ITEMS = [
   { to: "/editor", label: "Video Editor", icon: Clapperboard },
   { to: "/broll", label: "AI B-roll", icon: Layers },
   { to: "/preview", label: "Preview", icon: PlaySquare },
+  { to: "/about", label: "About", icon: Info },
 ];
 
 export function AppLayout() {

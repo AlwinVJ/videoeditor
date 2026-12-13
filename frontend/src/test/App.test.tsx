@@ -8,6 +8,7 @@ import { DashboardPage } from "@/pages/DashboardPage";
 import { EditorPage } from "@/pages/EditorPage";
 import { BrollPage } from "@/pages/BrollPage";
 import { PreviewPage } from "@/pages/PreviewPage";
+import { AboutPage } from "@/pages/AboutPage";
 import { ErrorBoundary } from "@/components/common/ErrorBoundary";
 import { NotFoundPage } from "@/pages/NotFoundPage";
 import axios from "axios";
@@ -91,6 +92,7 @@ describe("AIdeo Frontend Application", () => {
             <Route path="/editor" element={<EditorPage handlers={extraProps?.editorHandlers} />} />
             <Route path="/broll" element={<BrollPage />} />
             <Route path="/preview" element={<PreviewPage handlers={extraProps?.previewHandlers} />} />
+            <Route path="/about" element={<AboutPage />} />
             <Route path="*" element={<NotFoundPage />} />
           </Route>
         </Routes>
@@ -110,7 +112,7 @@ describe("AIdeo Frontend Application", () => {
     expect(screen.queryByText("Engine Ready")).not.toBeInTheDocument();
   });
 
-  it("navigates between Dashboard, Editor, and AI B-roll pages without Settings", async () => {
+  it("navigates between Dashboard, Editor, AI B-roll, and About pages without Settings", async () => {
     renderWithRouter("/");
 
     fireEvent.click(screen.getByText("Start Editing"));
@@ -122,6 +124,10 @@ describe("AIdeo Frontend Application", () => {
     expect(screen.getByText("Fill in the picture")).toBeInTheDocument();
     expect(screen.getByText("Transcript")).toBeInTheDocument();
     expect(screen.getByText("Sequence")).toBeInTheDocument();
+
+    fireEvent.click(screen.getByText("About", { selector: "nav span" }));
+    expect(screen.getByText("Make every frame count.")).toBeInTheDocument();
+    expect(screen.getByText(/Your story\. Your vision\./i)).toBeInTheDocument();
   });
 
   it("handles video upload, effect settings, processing status, and preview/download", async () => {
