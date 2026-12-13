@@ -924,11 +924,16 @@ class B2StorageService:
                             errors = del_resp.get("Errors") or [] if isinstance(del_resp, dict) else []
                             if errors:
                                 first_err = errors[0]
-                                raise RuntimeError(
+                                err_code = str(first_err.get("Code", ""))
+                                msg = (
                                     f"Failed to purge version '{first_err.get('VersionId', '-')}' "
-                                    f"for key '{validated_key}': {first_err.get('Message') or first_err.get('Code')}"
+                                    f"for key '{validated_key}': {first_err.get('Message') or err_code}"
                                 )
+                                if err_code in {"AccessDenied", "403", "Forbidden"}:
+                                    raise StoragePermissionError(msg)
+                                raise RuntimeError(msg)
                         return True
+                    return False
                 except ClientError as ver_exc:
                     code = str(ver_exc.response.get("Error", {}).get("Code", ""))
                     if code in {"404", "NoSuchKey", "NotFound"}:
@@ -946,6 +951,11 @@ class B2StorageService:
             if code in {"404", "NoSuchKey", "NotFound"}:
                 logger.info("Object already absent during B2 delete key=%s", validated_key)
                 return False
+            if code in {"AccessDenied", "403", "Forbidden"}:
+                logger.error("delete_object permission denied for key=%s: %s", validated_key, exc)
+                raise StoragePermissionError(
+                    f"Permission denied while deleting object '{validated_key}' from cloud storage."
+                ) from exc
             logger.error("delete_object failed for key=%s: %s", validated_key, exc)
             raise RuntimeError(f"Failed to delete object '{validated_key}' from cloud storage.") from exc
         except BotoCoreError as exc:

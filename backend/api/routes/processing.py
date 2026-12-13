@@ -2,7 +2,11 @@ from fastapi import APIRouter, Depends, HTTPException, status
 
 from api.dependencies import get_processing_service
 from schemas.processing import JobStatusResponse, StartProcessingRequest
-from services.processing_service import ActiveProcessingJobError, ProcessingService
+from services.processing_service import (
+    ActiveProcessingJobError,
+    ProcessingService,
+    WorkspaceDeletionConflictError,
+)
 from services.storage_service import StorageConfigurationError, StorageValidationError
 
 router = APIRouter(prefix="/processing", tags=["Processing"])
@@ -42,7 +46,7 @@ def start_processing(
         )
     except KeyError as exc:
         raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail=str(exc)) from exc
-    except ActiveProcessingJobError as exc:
+    except (ActiveProcessingJobError, WorkspaceDeletionConflictError) as exc:
         raise HTTPException(status_code=status.HTTP_409_CONFLICT, detail=str(exc)) from exc
     except StorageValidationError as exc:
         raise HTTPException(status_code=status.HTTP_400_BAD_REQUEST, detail=str(exc)) from exc

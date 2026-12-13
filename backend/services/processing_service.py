@@ -321,6 +321,7 @@ class ProcessingService:
             prefix_type=prefix_type,
         )
 
+        self.cleanup_job_dir(job_dir)
         self.update_job(
             job_id,
             status=JobStatus.COMPLETED,
@@ -332,7 +333,6 @@ class ProcessingService:
             upload_retryable=False,
             clear_local_output=True,
         )
-        self.cleanup_job_dir(job_dir)
         return output_video_id
 
     def handle_job_failure(
@@ -464,6 +464,10 @@ class ProcessingService:
         blur_strength: Optional[int] = None,
         background_image_key: Optional[str] = None,
     ) -> JobRecord:
+        if hasattr(self.video_service, "is_deleting_video") and self.video_service.is_deleting_video(video_id):
+            raise WorkspaceDeletionConflictError(
+                f"Cannot start processing while video '{video_id}' is being deleted."
+            )
         source_record = self.video_service.get_record(video_id)
 
         if effect == EffectType.REPLACE and not background_image_key:
@@ -491,6 +495,8 @@ class ProcessingService:
             if validated_bg_key
             else None
         )
+        if bg_record is not None and hasattr(self.video_service, "link_background_asset"):
+            self.video_service.link_background_asset(bg_record.video_id, source_record.video_id)
 
         with self._lock:
             for existing in self._jobs.values():

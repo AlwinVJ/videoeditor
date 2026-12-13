@@ -19,7 +19,7 @@ from core.transcription import transcribe_video
 from core.utils import get_job_dir
 from core.video_io import get_video_metadata
 from schemas.processing import JobStatus
-from services.processing_service import JobRecord, ProcessingService
+from services.processing_service import JobRecord, ProcessingService, WorkspaceDeletionConflictError
 from services.storage_service import B2StorageService
 from services.video_service import VideoService
 
@@ -54,6 +54,10 @@ class TranscriptionAndBrollService:
         return self._explicit_settings if self._explicit_settings is not None else get_settings()
 
     def start_transcription_job(self, video_id: str) -> JobRecord:
+        if self.video_service.is_deleting_video(video_id):
+            raise WorkspaceDeletionConflictError(
+                f"Cannot start transcription while video '{video_id}' is being deleted."
+            )
         source_record = self.video_service.get_record(video_id)
         job = self.processing_service.create_job(
             job_type="transcription",
@@ -402,6 +406,10 @@ class TranscriptionAndBrollService:
         video_id: str,
         placements: List[Dict[str, Any]],
     ) -> JobRecord:
+        if self.video_service.is_deleting_video(video_id):
+            raise WorkspaceDeletionConflictError(
+                f"Cannot start B-roll composition while video '{video_id}' is being deleted."
+            )
         source_record = self.video_service.get_record(video_id)
         if not placements:
             raise ValueError("At least one B-roll clip placement must be provided.")
@@ -440,6 +448,10 @@ class TranscriptionAndBrollService:
         outro: Optional[Dict[str, Any]] = None,
         preserve_original_audio: bool = True,
     ) -> JobRecord:
+        if self.video_service.is_deleting_video(video_id):
+            raise WorkspaceDeletionConflictError(
+                f"Cannot start mixed-media processing while video '{video_id}' is being deleted."
+            )
         normalized = self.build_mixed_media_timeline(
             video_id=video_id,
             segments=segments,
@@ -488,6 +500,7 @@ class TranscriptionAndBrollService:
                 stage="downloading",
                 progress=5,
                 message="Preparing media and retrieving target video from cloud storage...",
+                job_dir_path=str(job_dir),
             )
 
             ext = Path(source_record.filename).suffix or ".mp4"

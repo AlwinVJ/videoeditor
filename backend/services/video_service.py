@@ -5,7 +5,7 @@ import math
 from pathlib import Path
 import re
 from threading import Lock
-from typing import Any, Dict, List, Optional
+from typing import Any, Dict, List, Optional, Set
 
 logger = logging.getLogger("aideo.video")
 
@@ -18,7 +18,12 @@ from schemas.uploads import (
     ALLOWED_VIDEO_EXTENSIONS,
     VideoMetadataSummary,
 )
-from services.storage_service import B2StorageService, StorageNotFoundError, StorageValidationError
+from services.storage_service import (
+    B2StorageService,
+    StorageNotFoundError,
+    StoragePermissionError,
+    StorageValidationError,
+)
 
 
 def validate_video_container_bytes(header: bytes, extension: str) -> None:
@@ -81,14 +86,18 @@ class PartialDeletionError(RuntimeError):
         video_id: str,
         deleted_keys: List[str],
         failed: List[Dict[str, str]],
+        *,
+        permission_denied: bool = False,
     ) -> None:
         self.video_id = video_id
         self.deleted_keys = deleted_keys
         self.failed = failed
         self.failed_keys = [item["object_key"] for item in failed]
+        self.permission_denied = permission_denied
+        first_err = failed[0].get("error", "") if failed else ""
         super().__init__(
             f"Partial cloud storage deletion failure for video '{video_id}': "
-            f"{len(self.failed_keys)} object(s) could not be deleted."
+            f"{len(self.failed_keys)} object(s) could not be deleted. {first_err}".strip()
         )
 
 
@@ -115,6 +124,8 @@ class VideoService:
         self._explicit_settings = settings
         self.storage = storage or B2StorageService(settings=settings)
         self._records: Dict[str, VideoRecord] = {}
+        self._deleted_video_ids: Set[str] = set()
+        self._deleting_video_ids: Set[str] = set()
         self._lock = Lock()
 
     @property
@@ -363,6 +374,17 @@ class VideoService:
     def save_record(self, record: VideoRecord) -> None:
         with self._lock:
             self._records[record.video_id] = record
+            self._deleted_video_ids.discard(record.video_id)
+
+    def is_deleting_video(self, video_id: str) -> bool:
+        with self._lock:
+            return video_id in self._deleting_video_ids
+
+    def link_background_asset(self, background_video_id: str, source_video_id: str) -> None:
+        with self._lock:
+            bg_rec = self._records.get(background_video_id)
+            if bg_rec is not None and bg_rec.asset_kind == "background_image":
+                bg_rec.source_video_id = source_video_id
 
     def get_record(self, video_id: str) -> VideoRecord:
         with self._lock:
@@ -449,139 +471,218 @@ class VideoService:
             "expires_in_seconds": self.settings.PRESIGNED_URL_EXPIRY_SECONDS,
         }
 
+    @staticmethod
+    def _validate_video_id(video_id: str) -> str:
+        cleaned = (video_id or "").strip()
+        if (
+            not cleaned
+            or len(cleaned) > 128
+            or "/" in cleaned
+            or "\\" in cleaned
+            or ".." in cleaned
+        ):
+            raise StorageValidationError("Invalid video identifier.")
+        return cleaned
+
     def delete_video_workspace(
         self,
         video_id: str,
         *,
         processing_service: Optional[Any] = None,
-        background_key: Optional[str] = None,
+        background_video_id: Optional[str] = None,
         purge_all_versions: bool = True,
     ) -> Dict[str, Any]:
         """
         Delete a video and its associated processed outputs, exclusive background images,
-        and job metadata/temp directories safely and idempotently.
+        and job metadata/temp directories safely and idempotently using trusted server metadata.
         """
-        validated_extra_bg_key: Optional[str] = None
-        if background_key:
-            validated_extra_bg_key = self.storage.validate_object_key(
-                background_key,
-                required_prefix="uploads/",
-            )
+        validated_video_id = self._validate_video_id(video_id)
+        validated_bg_id = (
+            self._validate_video_id(background_video_id)
+            if background_video_id is not None and background_video_id.strip()
+            else None
+        )
 
-        with self._lock:
-            target = self._records.get(video_id)
-            if target is None:
-                return {
-                    "video_id": video_id,
-                    "deleted": True,
-                    "already_deleted": True,
-                    "deleted_keys": [],
-                    "not_found_keys": [],
-                    "failed_keys": [],
-                    "deleted_video_ids": [],
-                    "cleaned_job_count": 0,
-                    "message": "Video workspace already deleted or not present.",
+        from services.processing_service import WorkspaceDeletionConflictError
+
+        acquired_deleting_ids: Set[str] = set()
+        try:
+            with self._lock:
+                if validated_video_id in self._deleting_video_ids:
+                    raise WorkspaceDeletionConflictError(
+                        f"Deletion is already in progress for video '{validated_video_id}'."
+                    )
+
+                target = self._records.get(validated_video_id)
+                if target is None:
+                    if validated_video_id in self._deleted_video_ids:
+                        return {
+                            "video_id": validated_video_id,
+                            "deleted": True,
+                            "already_deleted": True,
+                            "deleted_keys": [],
+                            "not_found_keys": [],
+                            "failed_keys": [],
+                            "deleted_video_ids": [],
+                            "cleaned_job_count": 0,
+                            "message": "Video workspace already deleted.",
+                        }
+                    raise KeyError(
+                        f"Video '{validated_video_id}' was not found. It may have expired or never existed."
+                    )
+
+                # 1. Resolve full video lineage (ancestors up to source + all descendants)
+                lineage_ids: Set[str] = {target.video_id}
+                cursor = target
+                while cursor.source_video_id and cursor.source_video_id not in lineage_ids:
+                    parent = self._records.get(cursor.source_video_id)
+                    if parent is None:
+                        break
+                    lineage_ids.add(parent.video_id)
+                    cursor = parent
+
+                changed = True
+                while changed:
+                    changed = False
+                    for candidate in self._records.values():
+                        if (
+                            candidate.asset_kind == "video"
+                            and candidate.source_video_id in lineage_ids
+                            and candidate.video_id not in lineage_ids
+                        ):
+                            lineage_ids.add(candidate.video_id)
+                            changed = True
+
+                if lineage_ids & self._deleting_video_ids:
+                    raise WorkspaceDeletionConflictError(
+                        f"Deletion is already in progress for video '{validated_video_id}'."
+                    )
+
+                records_to_remove: Dict[str, VideoRecord] = {
+                    vid: self._records[vid] for vid in lineage_ids if vid in self._records
                 }
 
-            # 1. Resolve full video lineage (ancestors up to source + all descendants)
-            lineage_ids: set[str] = {target.video_id}
-            cursor = target
-            while cursor.source_video_id and cursor.source_video_id not in lineage_ids:
-                parent = self._records.get(cursor.source_video_id)
-                if parent is None:
-                    break
-                lineage_ids.add(parent.video_id)
-                cursor = parent
-
-            changed = True
-            while changed:
-                changed = False
+                # Collect background_image records already linked to lineage via source_video_id
                 for candidate in self._records.values():
-                    if candidate.source_video_id in lineage_ids and candidate.video_id not in lineage_ids:
-                        lineage_ids.add(candidate.video_id)
-                        changed = True
-
-            records_to_remove: Dict[str, VideoRecord] = {
-                vid: self._records[vid] for vid in lineage_ids if vid in self._records
-            }
-
-        # 2. Check active processing jobs and collect exclusive background images
-        extra_keys: List[str] = []
-        if processing_service is not None:
-            active_job = processing_service.has_active_job_for_videos(lineage_ids)
-            if active_job is not None:
-                from services.processing_service import WorkspaceDeletionConflictError
-
-                raise WorkspaceDeletionConflictError(
-                    f"Cannot clear video while processing job '{active_job.job_id}' is active."
-                )
-
-            jobs = processing_service.get_jobs_for_videos(lineage_ids)
-            excluded_job_ids = {j.job_id for j in jobs}
-            other_bg_keys = processing_service.get_referenced_background_keys(excluded_job_ids)
-            for job in jobs:
-                if job.background_image_key and job.background_image_key not in other_bg_keys:
-                    extra_keys.append(job.background_image_key)
-                if job.background_video_id:
-                    bg_rec = self._records.get(job.background_video_id)
                     if (
-                        bg_rec is not None
-                        and bg_rec.asset_kind == "background_image"
-                        and bg_rec.object_key not in other_bg_keys
+                        candidate.asset_kind == "background_image"
+                        and candidate.source_video_id in lineage_ids
                     ):
+                        records_to_remove[candidate.video_id] = candidate
+
+                # Lock entire lineage during active deletion
+                acquired_deleting_ids = set(lineage_ids)
+                self._deleting_video_ids.update(acquired_deleting_ids)
+
+            # 2. Check active processing jobs and collect exclusive background images
+            extra_keys: List[str] = []
+            if processing_service is not None:
+                active_job = processing_service.has_active_job_for_videos(lineage_ids)
+                if active_job is not None:
+                    raise WorkspaceDeletionConflictError(
+                        f"Cannot clear video while processing job '{active_job.job_id}' is active."
+                    )
+
+                jobs = processing_service.get_jobs_for_videos(lineage_ids)
+                excluded_job_ids = {j.job_id for j in jobs}
+                other_bg_keys = processing_service.get_referenced_background_keys(excluded_job_ids)
+                for job in jobs:
+                    if job.background_image_key and job.background_image_key not in other_bg_keys:
+                        extra_keys.append(job.background_image_key)
+                    if job.background_video_id:
+                        bg_rec = self._records.get(job.background_video_id)
+                        if (
+                            bg_rec is not None
+                            and bg_rec.asset_kind == "background_image"
+                            and bg_rec.object_key not in other_bg_keys
+                        ):
+                            records_to_remove[bg_rec.video_id] = bg_rec
+            else:
+                other_bg_keys = set()
+
+            # Prevent deleting any background image owned by another video or active job
+            for vid, rec in list(records_to_remove.items()):
+                if rec.asset_kind == "background_image" and rec.object_key in other_bg_keys:
+                    records_to_remove.pop(vid, None)
+
+            if validated_bg_id and validated_bg_id not in records_to_remove:
+                with self._lock:
+                    bg_rec = self._records.get(validated_bg_id)
+                if bg_rec is not None:
+                    if bg_rec.asset_kind != "background_image":
+                        raise StorageValidationError(
+                            f"Asset '{validated_bg_id}' is not a workspace background image."
+                        )
+                    if bg_rec.source_video_id and bg_rec.source_video_id not in lineage_ids:
+                        raise StorageValidationError(
+                            f"Background asset '{validated_bg_id}' belongs to another video."
+                        )
+                    if bg_rec.object_key not in other_bg_keys:
                         records_to_remove[bg_rec.video_id] = bg_rec
-        else:
-            other_bg_keys = set()
+                elif validated_bg_id not in self._deleted_video_ids:
+                    raise StorageValidationError(
+                        f"Referenced background image '{validated_bg_id}' was not found."
+                    )
 
-        if validated_extra_bg_key and validated_extra_bg_key not in other_bg_keys:
-            extra_keys.append(validated_extra_bg_key)
-            extra_bg_rec = self.find_record_by_object_key(validated_extra_bg_key)
-            if extra_bg_rec is not None and extra_bg_rec.asset_kind == "background_image":
-                records_to_remove[extra_bg_rec.video_id] = extra_bg_rec
-
-        keys_to_delete: List[str] = [rec.object_key for rec in records_to_remove.values()] + extra_keys
-        batch_res = self.storage.delete_objects_batch(
-            keys_to_delete,
-            purge_all_versions=purge_all_versions,
-        )
-
-        succeeded_keys = set(batch_res["deleted_keys"]) | set(batch_res["not_found_keys"])
-        deleted_video_ids: List[str] = []
-        with self._lock:
-            for vid, rec in records_to_remove.items():
-                if rec.object_key in succeeded_keys:
-                    self._records.pop(vid, None)
-                    deleted_video_ids.append(vid)
-
-        if batch_res["failed"]:
-            raise PartialDeletionError(
-                video_id=video_id,
-                deleted_keys=batch_res["deleted_keys"],
-                failed=batch_res["failed"],
+            keys_to_delete: List[str] = [rec.object_key for rec in records_to_remove.values()] + extra_keys
+            batch_res = self.storage.delete_objects_batch(
+                keys_to_delete,
+                purge_all_versions=purge_all_versions,
             )
 
-        cleaned_jobs = 0
-        if processing_service is not None:
-            cleaned_jobs = processing_service.clear_jobs_for_videos(lineage_ids)
+            succeeded_keys = set(batch_res["deleted_keys"]) | set(batch_res["not_found_keys"])
+            deleted_video_ids: List[str] = []
+            with self._lock:
+                for vid, rec in records_to_remove.items():
+                    if rec.object_key in succeeded_keys:
+                        self._records.pop(vid, None)
+                        self._deleted_video_ids.add(vid)
+                        deleted_video_ids.append(vid)
 
-        logger.info(
-            "Cleared video workspace video_id=%s deleted_video_ids=%s deleted_keys=%s cleaned_jobs=%s",
-            video_id,
-            deleted_video_ids,
-            batch_res["deleted_keys"],
-            cleaned_jobs,
-        )
-        return {
-            "video_id": video_id,
-            "deleted": True,
-            "already_deleted": len(batch_res["deleted_keys"]) == 0 and len(batch_res["not_found_keys"]) > 0,
-            "deleted_keys": batch_res["deleted_keys"],
-            "not_found_keys": batch_res["not_found_keys"],
-            "failed_keys": [],
-            "deleted_video_ids": deleted_video_ids,
-            "cleaned_job_count": cleaned_jobs,
-            "message": "Video and associated cloud storage files deleted successfully.",
-        }
+            if batch_res["failed"]:
+                all_perm_denied = all(
+                    "permission denied" in str(item.get("error", "")).lower()
+                    or "accessdenied" in str(item.get("error", "")).lower()
+                    for item in batch_res["failed"]
+                )
+                raise PartialDeletionError(
+                    video_id=validated_video_id,
+                    deleted_keys=batch_res["deleted_keys"],
+                    failed=batch_res["failed"],
+                    permission_denied=(all_perm_denied and len(batch_res["deleted_keys"]) == 0),
+                )
+
+            cleaned_jobs = 0
+            if processing_service is not None:
+                cleaned_jobs = processing_service.clear_jobs_for_videos(lineage_ids)
+
+            with self._lock:
+                self._deleted_video_ids.add(validated_video_id)
+
+            logger.info(
+                "Cleared video workspace video_id=%s deleted_video_ids=%s deleted_keys=%s not_found_keys=%s cleaned_jobs=%s",
+                validated_video_id,
+                deleted_video_ids,
+                batch_res["deleted_keys"],
+                batch_res["not_found_keys"],
+                cleaned_jobs,
+            )
+            return {
+                "video_id": validated_video_id,
+                "deleted": True,
+                "already_deleted": len(batch_res["deleted_keys"]) == 0
+                and len(batch_res["not_found_keys"]) > 0,
+                "deleted_keys": batch_res["deleted_keys"],
+                "not_found_keys": batch_res["not_found_keys"],
+                "failed_keys": [],
+                "deleted_video_ids": deleted_video_ids,
+                "cleaned_job_count": cleaned_jobs,
+                "message": "Video and associated cloud storage files deleted successfully.",
+            }
+        finally:
+            if acquired_deleting_ids:
+                with self._lock:
+                    self._deleting_video_ids.difference_update(acquired_deleting_ids)
 
     def delete_video(self, video_id: str) -> bool:
         self.delete_video_workspace(video_id)

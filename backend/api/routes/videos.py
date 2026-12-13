@@ -55,9 +55,9 @@ def get_video_download_url(
 )
 def delete_video(
     video_id: str,
-    background_key: Optional[str] = Query(
+    background_video_id: Optional[str] = Query(
         default=None,
-        description="Optional uploaded custom background image object key linked to this workspace",
+        description="Optional server-issued background image asset ID linked to this workspace",
     ),
     video_service: VideoService = Depends(get_video_service),
     processing_service: ProcessingService = Depends(get_processing_service),
@@ -66,16 +66,19 @@ def delete_video(
         res = video_service.delete_video_workspace(
             video_id,
             processing_service=processing_service,
-            background_key=background_key,
+            background_video_id=background_video_id,
         )
         return DeleteVideoResponse(**res)
+    except KeyError as exc:
+        raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail=str(exc)) from exc
     except WorkspaceDeletionConflictError as exc:
         raise HTTPException(status_code=status.HTTP_409_CONFLICT, detail=str(exc)) from exc
     except StorageValidationError as exc:
         raise HTTPException(status_code=status.HTTP_400_BAD_REQUEST, detail=str(exc)) from exc
     except PartialDeletionError as exc:
+        code = status.HTTP_403_FORBIDDEN if exc.permission_denied else status.HTTP_502_BAD_GATEWAY
         return JSONResponse(
-            status_code=status.HTTP_502_BAD_GATEWAY,
+            status_code=code,
             content={
                 "detail": str(exc),
                 "video_id": exc.video_id,
