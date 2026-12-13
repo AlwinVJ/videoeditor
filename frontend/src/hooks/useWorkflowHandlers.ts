@@ -1,6 +1,7 @@
 import { useCallback, useEffect, useRef } from "react";
 import { useNavigate } from "react-router-dom";
 import { useAppStore } from "@/store/useAppStore";
+import { GENERIC_ERROR_MESSAGE, logDiagnosticError, toUserErrorMessage } from "@/utils/errors";
 import { UploadCancelledError, uploadAssetToB2 } from "@/services/uploadService";
 import {
   getProcessingStatus,
@@ -59,7 +60,7 @@ export function useEditorWorkflow(): EditorActionHandlers {
 
     const store = useAppStore.getState();
     const activeLimits = store.limitsConfig ?? store.backendHealth?.limits;
-    store.setUploadProgress(0, "Initializing Backblaze B2 upload...");
+    store.setUploadProgress(0, "Preparing upload...");
     try {
       const completed = await uploadAssetToB2(file, "video", {
         signal: controller.signal,
@@ -117,12 +118,17 @@ export function useEditorWorkflow(): EditorActionHandlers {
       const latest = await getProcessingStatus(jobId);
       if (!mountedRef.current || useAppStore.getState().processingJobId !== jobId) break;
 
+      const hasError = latest.status === "failed" || Boolean(latest.error);
+      if (hasError && latest.error) {
+        logDiagnosticError("processingJob", latest.error, { jobId });
+      }
+
       setProcessing({
         processingStatus: latest.status,
         processingStage: latest.stage ?? null,
         processingProgress: latest.progress,
-        processingMessage: latest.message,
-        processingError: latest.error,
+        processingMessage: hasError ? GENERIC_ERROR_MESSAGE : latest.message,
+        processingError: hasError ? GENERIC_ERROR_MESSAGE : null,
         processingUploadRetryable: Boolean(latest.upload_retryable),
       });
 
@@ -206,8 +212,8 @@ export function useEditorWorkflow(): EditorActionHandlers {
         setProcessing({
           processingStatus: "failed",
           processingStage: "failed",
-          processingMessage: "Video processing failed.",
-          processingError: err instanceof Error ? err.message : "Processing failed.",
+          processingMessage: GENERIC_ERROR_MESSAGE,
+          processingError: toUserErrorMessage(err, "processVideo"),
           processingUploadRetryable: false,
         });
       }
@@ -253,8 +259,8 @@ export function useEditorWorkflow(): EditorActionHandlers {
         setProcessing({
           processingStatus: "failed",
           processingStage: "failed",
-          processingMessage: "Cloud storage upload retry failed.",
-          processingError: err instanceof Error ? err.message : "Failed to retry cloud upload.",
+          processingMessage: GENERIC_ERROR_MESSAGE,
+          processingError: toUserErrorMessage(err, "retryProcessUpload"),
         });
       }
     }
@@ -412,11 +418,16 @@ export function useBrollWorkflow(): BrollActionHandlers {
         const latest = await getBrollJobStatus(job.job_id);
         if (!mountedRef.current || useAppStore.getState().brollTranscriptionJobId !== job.job_id) break;
 
+        const hasError = latest.status === "failed" || Boolean(latest.error);
+        if (hasError && latest.error) {
+          logDiagnosticError("brollTranscriptionJob", latest.error, { jobId: job.job_id });
+        }
+
         setTr({
           brollTranscriptionStatus: latest.status,
           brollTranscriptionProgress: latest.progress,
-          brollTranscriptionMessage: latest.message,
-          brollTranscriptionError: latest.error,
+          brollTranscriptionMessage: hasError ? GENERIC_ERROR_MESSAGE : latest.message,
+          brollTranscriptionError: hasError ? GENERIC_ERROR_MESSAGE : null,
           transcript: latest.segments ?? useAppStore.getState().transcript,
         });
 
@@ -428,8 +439,7 @@ export function useBrollWorkflow(): BrollActionHandlers {
       if (mountedRef.current) {
         setTr({
           brollTranscriptionStatus: "failed",
-          brollTranscriptionError:
-            err instanceof Error ? err.message : "Transcription failed.",
+          brollTranscriptionError: toUserErrorMessage(err, "transcription"),
         });
       }
     }
@@ -448,7 +458,7 @@ export function useBrollWorkflow(): BrollActionHandlers {
       const kws = await generateKeywords(transcript);
       setKeywordsState(kws, null);
     } catch (err) {
-      setKeywordsState(null, err instanceof Error ? err.message : "Keyword generation failed.");
+      setKeywordsState(null, toUserErrorMessage(err, "generateKeywords"));
     }
   }, []);
 
@@ -470,10 +480,7 @@ export function useBrollWorkflow(): BrollActionHandlers {
       });
       setSuggestedState(clips, null);
     } catch (err) {
-      setSuggestedState(
-        null,
-        err instanceof Error ? err.message : "Stock footage search failed."
-      );
+      setSuggestedState(null, toUserErrorMessage(err, "searchSuggested"));
     }
   }, []);
 
@@ -508,7 +515,7 @@ export function useBrollWorkflow(): BrollActionHandlers {
       setManualState(
         cleaned,
         page > 1 ? manualClips : null,
-        err instanceof Error ? err.message : "Manual stock footage search failed.",
+        toUserErrorMessage(err, "searchManual"),
         page
       );
     }
@@ -565,12 +572,17 @@ export function useBrollWorkflow(): BrollActionHandlers {
         const latest = await getBrollJobStatus(jobId);
         if (!mountedRef.current || useAppStore.getState().brollComposeJobId !== jobId) break;
 
+        const hasError = latest.status === "failed" || Boolean(latest.error);
+        if (hasError && latest.error) {
+          logDiagnosticError("brollComposeJob", latest.error, { jobId });
+        }
+
         setBrollComposeState({
           brollComposeStatus: latest.status,
           brollComposeStage: latest.stage ?? null,
           brollComposeProgress: latest.progress,
-          brollComposeMessage: latest.message,
-          brollComposeError: latest.error,
+          brollComposeMessage: hasError ? GENERIC_ERROR_MESSAGE : latest.message,
+          brollComposeError: hasError ? GENERIC_ERROR_MESSAGE : null,
           brollComposeUploadRetryable: Boolean(latest.upload_retryable),
         });
 
@@ -650,8 +662,7 @@ export function useBrollWorkflow(): BrollActionHandlers {
         setBrollComposeState({
           brollComposeStatus: "failed",
           brollComposeStage: "failed",
-          brollComposeError:
-            err instanceof Error ? err.message : "B-roll video composition failed.",
+          brollComposeError: toUserErrorMessage(err, "composeBroll"),
           brollComposeUploadRetryable: false,
         });
       }
@@ -745,8 +756,7 @@ export function useBrollWorkflow(): BrollActionHandlers {
         setBrollComposeState({
           brollComposeStatus: "failed",
           brollComposeStage: "failed",
-          brollComposeError:
-            err instanceof Error ? err.message : "Mixed-media video composition failed.",
+          brollComposeError: toUserErrorMessage(err, "composeMixedMedia"),
           brollComposeUploadRetryable: false,
         });
       }
@@ -794,8 +804,7 @@ export function useBrollWorkflow(): BrollActionHandlers {
         setBrollComposeState({
           brollComposeStatus: "failed",
           brollComposeStage: "failed",
-          brollComposeError:
-            err instanceof Error ? err.message : "Failed to retry B-roll cloud upload.",
+          brollComposeError: toUserErrorMessage(err, "retryBrollUpload"),
         });
       }
     }
@@ -920,8 +929,7 @@ export function useClearVideoWorkspace() {
         workspaceNotice: "Video and associated files deleted successfully.",
       });
     } catch (err) {
-      const message =
-        err instanceof Error ? err.message : "Failed to delete video files from cloud storage.";
+      const message = toUserErrorMessage(err, "deleteVideo");
       useAppStore.getState().setVideoDeletingState({
         videoDeleting: false,
         videoDeleteError: message,

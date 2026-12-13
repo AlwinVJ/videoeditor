@@ -4,6 +4,7 @@ import { useShallow } from "zustand/react/shallow";
 import { Button } from "@/components/common/Button";
 import { StatusBanner } from "@/components/common/Alert";
 import { useAppStore } from "@/store/useAppStore";
+import { GENERIC_ERROR_MESSAGE } from "@/utils/errors";
 import { formatDuration } from "@/utils/format";
 
 const SEGMENT_DOT_COLORS = {
@@ -145,11 +146,7 @@ export function DashboardPage() {
   return (
     <div className="space-y-12 pb-6">
       {backendHealthError && (
-        <StatusBanner
-          variant="error"
-          title="Backend API Unreachable"
-          description={backendHealthError}
-        />
+        <StatusBanner variant="error" title={GENERIC_ERROR_MESSAGE} />
       )}
 
       {/* Two-Column Editorial Hero matching Reference 1 */}

@@ -1,6 +1,7 @@
 import React from "react";
 import { AlertTriangle, Home, RefreshCw } from "lucide-react";
 import { Button } from "@/components/common/Button";
+import { GENERIC_ERROR_MESSAGE, logDiagnosticError } from "@/utils/errors";
 
 interface ErrorBoundaryProps {
   children: React.ReactNode;
@@ -26,7 +27,9 @@ export class ErrorBoundary extends React.Component<
   }
 
   componentDidCatch(error: Error, errorInfo: React.ErrorInfo): void {
-    console.error("AIdeo UI ErrorBoundary caught runtime error:", error, errorInfo);
+    logDiagnosticError("ErrorBoundary", error, {
+      componentStack: errorInfo.componentStack ? "[captured]" : undefined,
+    });
   }
 
   handleReset = () => {
@@ -52,10 +55,7 @@ export class ErrorBoundary extends React.Component<
             <h2 className="font-editorial text-2xl text-[#F2EEE8]">
               {this.props.fallbackTitle || "Something went wrong"}
             </h2>
-            <p className="mt-1.5 text-sm text-[#A49B91]">
-              {this.state.error?.message ||
-                "An unexpected interface error occurred. Your session remains safe."}
-            </p>
+            <p className="mt-1.5 text-sm text-[#A49B91]">{GENERIC_ERROR_MESSAGE}</p>
             <div className="mt-5 flex flex-wrap justify-center gap-3">
               <Button variant="primary" size="sm" onClick={this.handleReset}>
                 <RefreshCw className="h-3.5 w-3.5" />

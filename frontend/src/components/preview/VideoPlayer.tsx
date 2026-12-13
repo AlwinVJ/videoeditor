@@ -12,6 +12,7 @@ import {
   VolumeX,
 } from "lucide-react";
 import { Button } from "@/components/common/Button";
+import { logDiagnosticError } from "@/utils/errors";
 import { formatDuration } from "@/utils/format";
 
 interface VideoPlayerProps {
@@ -67,6 +68,9 @@ export function VideoPlayer({
     setHasError(false);
     try {
       await onRefreshUrl();
+    } catch (err) {
+      logDiagnosticError("VideoPlayer:refreshUrl", err);
+      setHasError(true);
     } finally {
       setIsRefreshing(false);
     }
@@ -148,7 +152,7 @@ export function VideoPlayer({
         <div className="flex aspect-video flex-col items-center justify-center gap-2.5 rounded-xl border border-dashed border-[#332B25] bg-[#12100E] p-6 text-center">
           <VideoOff className="h-7 w-7 text-[#A49B91]" />
           <p className="max-w-xs text-xs text-[#A49B91]">
-            Video stream could not load or the short-lived Backblaze B2 URL expired.
+            Video preview is currently unavailable. Try refreshing the video link.
           </p>
           {onRefreshUrl && (
             <Button variant="outline" size="sm" onClick={handleRefresh} disabled={isRefreshing}>

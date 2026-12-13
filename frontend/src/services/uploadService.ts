@@ -1,5 +1,6 @@
 import axios from "axios";
 import { apiClient, extractApiErrorMessage } from "@/services/apiClient";
+import { GENERIC_ERROR_MESSAGE, logDiagnosticError } from "@/utils/errors";
 import type {
   AssetKind,
   CompleteUploadResponse,
@@ -45,7 +46,7 @@ class MissingEtagCorsError extends Error {
   status: number;
   constructor(partNumber: number, status = 200) {
     super(
-      `Part ${partNumber} uploaded (HTTP ${status}), but browser JavaScript could not read the ETag header. Ensure Backblaze B2 bucket CORS exposes 'ETag' in exposeHeaders.`
+      `Part ${partNumber} uploaded (HTTP ${status}), but browser JavaScript could not read the ETag header.`
     );
     this.name = "MissingEtagCorsError";
     this.status = status;
@@ -53,9 +54,23 @@ class MissingEtagCorsError extends Error {
 }
 
 class PermanentStorageUploadError extends Error {
-  constructor(message: string) {
-    super(message);
+  category: string;
+  constructor(diagnosticMessage: string, category = "storage_permanent_error") {
+    super(diagnosticMessage);
     this.name = "PermanentStorageUploadError";
+    this.category = category;
+  }
+}
+
+export class StorageUploadFailureError extends Error {
+  category: string;
+  constructor(category: string, diagnosticMessage?: string) {
+    super(GENERIC_ERROR_MESSAGE);
+    this.name = "StorageUploadFailureError";
+    this.category = category;
+    if (diagnosticMessage) {
+      logDiagnosticError("uploadService", diagnosticMessage, { category });
+    }
   }
 }
 
@@ -115,7 +130,7 @@ export function extractStorageUploadErrorMessage(
     return {
       message: error.message,
       retryable: false,
-      category: "b2_permanent_error",
+      category: error.category,
     };
   }
   const partPrefix = partNumber ? `Part ${partNumber} upload` : "Direct upload";
@@ -211,7 +226,7 @@ async function uploadSinglePut(
       progress: 0,
       completedParts: 0,
       totalParts: 1,
-      message: "Requesting presigned Backblaze B2 upload URL...",
+      message: "Preparing upload...",
     });
 
     let presign: PresignUploadResponse;
@@ -229,7 +244,8 @@ async function uploadSinglePut(
       presign = data;
     } catch (err) {
       if (isCanceledError(err, signal)) throw new UploadCancelledError();
-      throw new Error(extractApiErrorMessage(err, "Failed to initialize upload with backend."));
+      extractApiErrorMessage(err);
+      throw new StorageUploadFailureError("init_failed");
     }
 
     onStateChange?.({
@@ -238,7 +254,7 @@ async function uploadSinglePut(
       completedParts: 0,
       totalParts: 1,
       activePart: 1,
-      message: "Uploading directly to Backblaze B2...",
+      message: "Uploading video...",
     });
 
     try {
@@ -258,14 +274,15 @@ async function uploadSinglePut(
               completedParts: 0,
               totalParts: 1,
               activePart: 1,
-              message: "Uploading directly to Backblaze B2...",
+              message: "Uploading video...",
             });
           }
         },
       });
     } catch (err) {
       if (isCanceledError(err, signal)) throw new UploadCancelledError();
-      throw new Error(extractStorageUploadErrorMessage(err).message);
+      const diag = extractStorageUploadErrorMessage(err);
+      throw new StorageUploadFailureError(diag.category, diag.message);
     }
 
     onStateChange?.({
@@ -273,7 +290,7 @@ async function uploadSinglePut(
       progress: 99,
       completedParts: 1,
       totalParts: 1,
-      message: "Verifying uploaded object in Backblaze B2...",
+      message: "Verifying uploaded file...",
     });
 
     try {
@@ -302,7 +319,8 @@ async function uploadSinglePut(
       return completed;
     } catch (err) {
       if (isCanceledError(err, signal)) throw new UploadCancelledError();
-      throw new Error(extractApiErrorMessage(err, "Failed to confirm upload with backend."));
+      extractApiErrorMessage(err);
+      throw new StorageUploadFailureError("complete_failed");
     }
   } catch (err) {
     if (err instanceof UploadCancelledError) {
@@ -315,15 +333,18 @@ async function uploadSinglePut(
       });
       throw err;
     }
-    const msg = err instanceof Error ? err.message : "Upload to Backblaze B2 failed.";
+    logDiagnosticError("uploadSinglePut", err);
     onStateChange?.({
       phase: "failed",
       progress: 0,
       completedParts: 0,
       totalParts: 1,
-      message: msg,
+      message: GENERIC_ERROR_MESSAGE,
     });
-    throw new Error(msg);
+    if (err instanceof StorageUploadFailureError) {
+      throw err;
+    }
+    throw new StorageUploadFailureError("upload_failed");
   }
 }
 
@@ -335,7 +356,7 @@ async function uploadPartWithRetry(
   onRetrying: (partNumber: number, attempt: number) => void,
   signal?: AbortSignal
 ): Promise<MultipartPartInput> {
-  let lastErrorMessage = `Part ${partNumber} upload failed.`;
+  let lastCategory = "unknown";
 
   for (let attempt = 1; attempt <= MAX_PART_RETRIES; attempt += 1) {
     if (signal?.aborted) {
@@ -358,16 +379,14 @@ async function uploadPartWithRetry(
       if (isCanceledError(err, signal)) {
         throw new UploadCancelledError();
       }
-      lastErrorMessage = extractApiErrorMessage(
-        err,
-        `Failed to obtain presigned URL for part ${partNumber}.`
-      );
+      logDiagnosticError("uploadPartWithRetry:presign", err, { partNumber, attempt });
+      lastCategory = "presign_failed";
       if (attempt < MAX_PART_RETRIES) {
         onRetrying(partNumber, attempt + 1);
         await sleepWithAbort(400 * attempt, signal);
         continue;
       }
-      throw new Error(lastErrorMessage);
+      throw new StorageUploadFailureError(lastCategory);
     }
 
     try {
@@ -385,7 +404,7 @@ async function uploadPartWithRetry(
       const rawEtag = headers.etag || headers.ETag || "";
       const etag = String(rawEtag).trim();
       if (!etag) {
-        // Missing ETag is a deterministic B2 bucket CORS ExposeHeaders configuration issue
+        // Missing ETag is a deterministic CORS ExposeHeaders configuration issue
         throw new MissingEtagCorsError(partNumber, response.status || 200);
       }
 
@@ -395,22 +414,20 @@ async function uploadPartWithRetry(
         throw new UploadCancelledError();
       }
       const diag = extractStorageUploadErrorMessage(err, partNumber);
-      lastErrorMessage = diag.message;
+      lastCategory = diag.category;
       onPartProgress(partNumber, 0);
 
-      if (import.meta.env.DEV) {
-        console.warn("[AIdeo Upload]", {
-          method: "PUT",
-          partNumber,
-          attempt,
-          category: diag.category,
-          status: diag.status ?? null,
-          retryable: diag.retryable,
-        });
-      }
+      logDiagnosticError("uploadPartWithRetry", diag.message, {
+        method: "PUT",
+        partNumber,
+        attempt,
+        category: diag.category,
+        status: diag.status ?? null,
+        retryable: diag.retryable,
+      });
 
       if (!diag.retryable) {
-        throw new PermanentStorageUploadError(diag.message);
+        throw new PermanentStorageUploadError(diag.message, diag.category);
       }
       if (attempt < MAX_PART_RETRIES) {
         onRetrying(partNumber, attempt + 1);
@@ -421,7 +438,7 @@ async function uploadPartWithRetry(
     }
   }
 
-  throw new Error(lastErrorMessage);
+  throw new StorageUploadFailureError(lastCategory);
 }
 
 async function uploadMultipart(
@@ -437,7 +454,7 @@ async function uploadMultipart(
     progress: 0,
     completedParts: 0,
     totalParts: 1,
-    message: "Initializing Backblaze B2 multipart upload...",
+    message: "Preparing upload...",
   });
 
   let initData: MultipartInitResponse;
@@ -465,15 +482,15 @@ async function uploadMultipart(
       });
       throw new UploadCancelledError();
     }
-    const msg = extractApiErrorMessage(err, "Failed to initialize multipart upload.");
+    extractApiErrorMessage(err);
     onStateChange?.({
       phase: "failed",
       progress: 0,
       completedParts: 0,
       totalParts: 1,
-      message: msg,
+      message: GENERIC_ERROR_MESSAGE,
     });
-    throw new Error(msg);
+    throw new StorageUploadFailureError("multipart_init_failed");
   }
 
   const totalParts = initData.total_parts;
@@ -497,8 +514,8 @@ async function uploadMultipart(
       activePart,
       attempt: retryingAttempt,
       message: retryingAttempt
-        ? `Retrying part ${activePart} of ${totalParts} (attempt ${retryingAttempt}/${MAX_PART_RETRIES})...`
-        : `Uploading directly to Backblaze B2 (${uploadedPartsMap.size}/${totalParts} parts)...`,
+        ? `Retrying part ${activePart} of ${totalParts}...`
+        : `Uploading video (${uploadedPartsMap.size}/${totalParts} parts)...`,
     });
   };
 
@@ -596,16 +613,23 @@ async function uploadMultipart(
       if (isCanceledError(err, signal)) {
         throw new UploadCancelledError();
       }
-      throw new Error(extractApiErrorMessage(err, "Failed to finalize multipart upload."));
+      extractApiErrorMessage(err);
+      throw new StorageUploadFailureError("multipart_complete_failed");
     }
   } catch (err) {
     // Capture the original failure before cleaning up via multipart abort
     const isCancel = isCanceledError(err, signal);
-    const preservedError = isCancel
-      ? new UploadCancelledError()
-      : err instanceof Error
-        ? err
-        : new Error("Multipart upload to Backblaze B2 failed.");
+    let preservedError: Error;
+    if (isCancel) {
+      preservedError = new UploadCancelledError();
+    } else if (err instanceof StorageUploadFailureError) {
+      preservedError = err;
+    } else if (err instanceof PermanentStorageUploadError) {
+      preservedError = new StorageUploadFailureError(err.category, err.message);
+    } else {
+      logDiagnosticError("uploadMultipart", err);
+      preservedError = new StorageUploadFailureError("multipart_failed");
+    }
 
     try {
       await apiClient.post("/api/uploads/multipart/abort", {
@@ -621,7 +645,7 @@ async function uploadMultipart(
       progress: currentPercent,
       completedParts: uploadedPartsMap.size,
       totalParts,
-      message: preservedError.message,
+      message: isCancel ? preservedError.message : GENERIC_ERROR_MESSAGE,
     });
 
     throw preservedError;

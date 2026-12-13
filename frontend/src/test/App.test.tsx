@@ -15,6 +15,7 @@ import axios from "axios";
 import { apiClient, classifyApiConnectionError } from "@/services/apiClient";
 import { isValidHealthResponse } from "@/services/healthService";
 import { UploadCancelledError, uploadAssetToB2, type UploadStatusState } from "@/services/uploadService";
+import { GENERIC_ERROR_MESSAGE } from "@/utils/errors";
 import { useAppStore } from "@/store/useAppStore";
 import * as healthService from "@/services/healthService";
 import * as videoService from "@/services/videoService";
@@ -181,8 +182,8 @@ describe("AIdeo Frontend Application", () => {
     });
 
     await waitFor(() => {
-      expect(screen.getByText("Processing failed")).toBeInTheDocument();
-      expect(screen.getByText("Simulated FFmpeg failure")).toBeInTheDocument();
+      expect(screen.getByText(GENERIC_ERROR_MESSAGE)).toBeInTheDocument();
+      expect(screen.queryByText(/FFmpeg/i)).not.toBeInTheDocument();
     });
 
     // Simulate completed video & navigate to preview
@@ -246,7 +247,8 @@ describe("AIdeo Frontend Application", () => {
 
     renderWithRouter("/");
     await waitFor(() => {
-      expect(screen.getByText("Backend API Unreachable")).toBeInTheDocument();
+      expect(screen.getByText(GENERIC_ERROR_MESSAGE)).toBeInTheDocument();
+      expect(screen.queryByText(/Backend API Unreachable/i)).not.toBeInTheDocument();
     });
     expect(screen.getByText("Start Editing")).toBeInTheDocument();
   });
@@ -267,7 +269,8 @@ describe("AIdeo Frontend Application", () => {
     );
 
     expect(screen.getByText("Workspace Rendering Error")).toBeInTheDocument();
-    expect(screen.getByText("Simulated render crash")).toBeInTheDocument();
+    expect(screen.getByText(GENERIC_ERROR_MESSAGE)).toBeInTheDocument();
+    expect(screen.queryByText("Simulated render crash")).not.toBeInTheDocument();
     spy.mockRestore();
   });
 
@@ -558,19 +561,19 @@ describe("AIdeo Frontend Application", () => {
     Object.defineProperty(largeFile, "size", { value: 20 * 1024 * 1024 });
     const states: UploadStatusState[] = [];
 
-    let caught: Error | null = null;
+    let caught: (Error & { category?: string }) | null = null;
     try {
       await uploadAssetToB2(largeFile, "video", {
         onStateChange: (s) => states.push(s),
       });
     } catch (err) {
-      caught = err as Error;
+      caught = err as Error & { category?: string };
     }
 
     expect(caught).not.toBeNull();
-    expect(caught?.message).toMatch(/Backblaze B2/i);
-    expect(caught?.message).toMatch(/CORS/i);
-    expect(caught?.message).not.toMatch(/FastAPI|localhost:8000/i);
+    expect(caught?.message).toBe(GENERIC_ERROR_MESSAGE);
+    expect(caught?.category).toBe("cors_or_network");
+    expect(caught?.message).not.toMatch(/FastAPI|localhost:8000|Backblaze/i);
     expect(postSpy).toHaveBeenCalledWith("/api/uploads/multipart/abort", {
       object_key: "uploads/vid_cors/original.mp4",
       b2_upload_id: "b2_cors",
@@ -578,6 +581,7 @@ describe("AIdeo Frontend Application", () => {
     expect(states[0]?.phase).toBe("initializing");
     expect(states.some((s) => s.phase === "retrying")).toBe(true);
     expect(states[states.length - 1]?.phase).toBe("failed");
+    expect(states[states.length - 1]?.message).toBe(GENERIC_ERROR_MESSAGE);
   });
 
   it("stops immediately on missing ETag or permanent 403, and retries ExpiredToken with fresh presigned URL", async () => {
@@ -630,7 +634,14 @@ describe("AIdeo Frontend Application", () => {
 
     // 1. Missing ETag fails permanently without retrying a failed part (<=2 concurrent PUTs, zero retries)
     const putSpy = vi.spyOn(axios, "put").mockResolvedValue({ status: 200, headers: {} } as never);
-    await expect(uploadAssetToB2(largeFile, "video")).rejects.toThrow(/could not read the ETag header/i);
+    let etagErr: (Error & { category?: string }) | null = null;
+    try {
+      await uploadAssetToB2(largeFile, "video");
+    } catch (err) {
+      etagErr = err as Error & { category?: string };
+    }
+    expect(etagErr?.message).toBe(GENERIC_ERROR_MESSAGE);
+    expect(etagErr?.category).toBe("etag_unavailable");
     expect(putSpy.mock.calls.length).toBeLessThanOrEqual(2);
 
     // 2. ExpiredToken on Part 2 triggers fresh presign-part + succeeds cleanly in ascending order
@@ -722,11 +733,11 @@ describe("AIdeo Frontend Application", () => {
     });
 
     await waitFor(() => {
-      expect(screen.getByText("Cloud storage upload failed")).toBeInTheDocument();
-      expect(screen.getByText("Retry Cloud Upload")).toBeInTheDocument();
+      expect(screen.getByText(GENERIC_ERROR_MESSAGE)).toBeInTheDocument();
+      expect(screen.getByText("Retry Upload")).toBeInTheDocument();
     });
 
-    fireEvent.click(screen.getByText("Retry Cloud Upload"));
+    fireEvent.click(screen.getByText("Retry Upload"));
     expect(mockRetry).toHaveBeenCalledTimes(1);
   });
 
@@ -993,12 +1004,13 @@ describe("AIdeo Frontend Application", () => {
     expect(deleteSpy).not.toHaveBeenCalled();
     expect(useAppStore.getState().sourceVideo?.videoId).toBe("vid_src_clear");
 
-    // Trigger from Preview page Clear Video button and fail first -> state preserved
+    // Trigger from Preview page Clear Video button and fail first -> state preserved with generic message
     deleteSpy.mockRejectedValueOnce(new Error("B2 network timeout"));
     fireEvent.click(screen.getAllByRole("button", { name: "Clear Video" })[1]);
     fireEvent.click(screen.getByRole("button", { name: "Delete Video" }));
     await waitFor(() => {
-      expect(screen.getByText("B2 network timeout")).toBeInTheDocument();
+      expect(screen.getByText(GENERIC_ERROR_MESSAGE)).toBeInTheDocument();
+      expect(screen.queryByText(/B2 network timeout/i)).not.toBeInTheDocument();
     });
     expect(useAppStore.getState().sourceVideo?.videoId).toBe("vid_src_clear");
     expect(useAppStore.getState().processedVideo?.videoId).toBe("vid_out_clear");

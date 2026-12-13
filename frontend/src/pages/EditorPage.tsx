@@ -10,6 +10,7 @@ import { EffectControls } from "@/components/editor/EffectControls";
 import { VideoPlayer } from "@/components/preview/VideoPlayer";
 import { useClearVideoWorkspace } from "@/hooks/useWorkflowHandlers";
 import { useAppStore } from "@/store/useAppStore";
+import { GENERIC_ERROR_MESSAGE, toUserErrorMessage } from "@/utils/errors";
 import { formatDuration, formatFileSize, formatUploadLimitLabel } from "@/utils/format";
 
 export interface EditorActionHandlers {
@@ -54,7 +55,6 @@ export function EditorPage({ handlers }: { handlers?: EditorActionHandlers }) {
     processingStage,
     processingProgress,
     processingMessage,
-    processingError,
     processingUploadRetryable,
     settingsChangedSinceProcess,
     videoDeleting,
@@ -89,7 +89,7 @@ export function EditorPage({ handlers }: { handlers?: EditorActionHandlers }) {
     try {
       await handlers.onUploadVideo(file);
     } catch (err) {
-      setLocalError(err instanceof Error ? err.message : "Upload failed");
+      setLocalError(toUserErrorMessage(err, "editorUploadVideo"));
     }
   };
 
@@ -100,7 +100,7 @@ export function EditorPage({ handlers }: { handlers?: EditorActionHandlers }) {
       setBgUploadProgress(10);
       await handlers.onUploadBgImage(file);
     } catch (err) {
-      setLocalError(err instanceof Error ? err.message : "Background image upload failed");
+      setLocalError(toUserErrorMessage(err, "editorUploadBg"));
     } finally {
       setBgUploadProgress(null);
     }
@@ -119,7 +119,7 @@ export function EditorPage({ handlers }: { handlers?: EditorActionHandlers }) {
     try {
       await handlers.onDownloadProcessed();
     } catch (err) {
-      setLocalError(err instanceof Error ? err.message : "Download failed");
+      setLocalError(toUserErrorMessage(err, "editorDownload"));
     } finally {
       setDownloading(false);
     }
@@ -142,7 +142,7 @@ export function EditorPage({ handlers }: { handlers?: EditorActionHandlers }) {
       }
       setClearConfirmOpen(false);
     } catch (err) {
-      const msg = err instanceof Error ? err.message : "Failed to delete video.";
+      const msg = toUserErrorMessage(err, "editorClearVideo");
       if (!useAppStore.getState().videoDeleteError) {
         setVideoDeletingState({ videoDeleteError: msg });
       }
@@ -175,9 +175,7 @@ export function EditorPage({ handlers }: { handlers?: EditorActionHandlers }) {
 
   return (
     <div className="space-y-6">
-      {localError && (
-        <StatusBanner variant="error" title="Action Failed" description={localError} />
-      )}
+      {localError && <StatusBanner variant="error" title={GENERIC_ERROR_MESSAGE} />}
 
       {/* Three-column Studio Grid matching Reference 2 (Sidebar in AppLayout + Central Stage + Right Panel) */}
       <div className="grid gap-8 lg:grid-cols-12">
@@ -272,7 +270,7 @@ export function EditorPage({ handlers }: { handlers?: EditorActionHandlers }) {
                 <StatusBanner
                   variant="info"
                   title="Upload a video to get started."
-                  description="Once uploaded to Backblaze B2, choose a background treatment on the right and click Process Video."
+                  description="Once uploaded, choose a background treatment on the right and click Process Video."
                 />
               )}
             </div>
@@ -365,15 +363,7 @@ export function EditorPage({ handlers }: { handlers?: EditorActionHandlers }) {
                   )}
                   {processingStatus === "failed" && (
                     <div className="space-y-2.5">
-                      <StatusBanner
-                        variant="error"
-                        title={
-                          processingUploadRetryable
-                            ? "Cloud storage upload failed"
-                            : "Processing failed"
-                        }
-                        description={processingError || "An unexpected error occurred."}
-                      />
+                      <StatusBanner variant="error" title={GENERIC_ERROR_MESSAGE} />
                       {processingUploadRetryable && handlers?.onRetryProcessUpload && (
                         <div className="flex justify-end">
                           <Button
@@ -382,7 +372,7 @@ export function EditorPage({ handlers }: { handlers?: EditorActionHandlers }) {
                             onClick={() => handlers.onRetryProcessUpload?.()}
                           >
                             <RotateCcw className="h-3.5 w-3.5" />
-                            Retry Cloud Upload
+                            Retry Upload
                           </Button>
                         </div>
                       )}

@@ -169,7 +169,7 @@ export function VideoDropzone({
         <div className="space-y-2 rounded-xl border border-[#29231F] bg-[#141210] p-3.5">
           <div className="flex items-center justify-between gap-2 text-xs">
             <span className="truncate font-medium text-[#F2EEE8]">
-              {uploadStatusText || "Uploading directly to Backblaze B2..."}
+              {uploadStatusText || "Uploading video..."}
             </span>
             <div className="flex items-center gap-2.5">
               <span className="font-mono text-[#FF8847]">{uploadProgress}%</span>

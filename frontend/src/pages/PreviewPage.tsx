@@ -21,6 +21,7 @@ import { VideoPlayer } from "@/components/preview/VideoPlayer";
 import { useClearVideoWorkspace } from "@/hooks/useWorkflowHandlers";
 import { useAppStore } from "@/store/useAppStore";
 import { cn } from "@/utils/cn";
+import { GENERIC_ERROR_MESSAGE, logDiagnosticError, toUserErrorMessage } from "@/utils/errors";
 import { formatDuration } from "@/utils/format";
 
 export interface PreviewActionHandlers {
@@ -139,6 +140,9 @@ function CompareVideoStage({
     setOrigError(false);
     try {
       await onRefreshUrls();
+    } catch (err) {
+      logDiagnosticError("CompareVideoStage:refreshUrls", err);
+      setProcError(true);
     } finally {
       setRefreshing(false);
     }
@@ -176,7 +180,7 @@ function CompareVideoStage({
         ) : (
           <div className="flex h-full w-full flex-col items-center justify-center gap-2 text-center text-xs text-[#A49B91]">
             <Film className="h-7 w-7 text-[#7D756C]" />
-            <span>Processed video stream unavailable or URL expired.</span>
+            <span>Processed video preview is unavailable right now.</span>
             {onRefreshUrls && (
               <Button variant="outline" size="sm" onClick={handleRefresh} disabled={refreshing}>
                 <RefreshCw className={`h-3.5 w-3.5 ${refreshing ? "animate-spin" : ""}`} />
@@ -348,7 +352,7 @@ export function PreviewPage({ handlers }: { handlers?: PreviewActionHandlers }) 
       }
       setClearConfirmOpen(false);
     } catch (err) {
-      const msg = err instanceof Error ? err.message : "Failed to delete video.";
+      const msg = toUserErrorMessage(err, "previewClearVideo");
       if (!useAppStore.getState().videoDeleteError) {
         setVideoDeletingState({ videoDeleteError: msg });
       }
@@ -362,7 +366,7 @@ export function PreviewPage({ handlers }: { handlers?: PreviewActionHandlers }) 
     try {
       await handlers.onDownloadVideo(activeProcessed.videoId);
     } catch (err) {
-      setDownloadError(err instanceof Error ? err.message : "Download failed.");
+      setDownloadError(toUserErrorMessage(err, "previewDownload"));
     } finally {
       setDownloading(false);
     }
@@ -481,9 +485,7 @@ export function PreviewPage({ handlers }: { handlers?: PreviewActionHandlers }) 
         />
       )}
 
-      {downloadError && (
-        <StatusBanner variant="error" title="Download failed" description={downloadError} />
-      )}
+      {downloadError && <StatusBanner variant="error" title={GENERIC_ERROR_MESSAGE} />}
 
       {/* Main Video Review Stage */}
       {effectiveTab === "compare" && activeOriginal && activeProcessed ? (

@@ -22,6 +22,7 @@ import { TimelineOverview, placementsToTimelineItems } from "@/components/broll/
 import { TitleCardsPanel } from "@/components/broll/TitleCardsPanel";
 import { MixedMediaTimelineBuilder } from "@/components/broll/MixedMediaTimelineBuilder";
 import { useAppStore } from "@/store/useAppStore";
+import { GENERIC_ERROR_MESSAGE, toUserErrorMessage } from "@/utils/errors";
 import type { MediaTypeFilter, StockClip } from "@/types/api";
 import { formatDuration, formatUploadLimitLabel } from "@/utils/format";
 
@@ -243,7 +244,7 @@ export function BrollPage({ handlers }: { handlers?: BrollActionHandlers }) {
     setUploadError(null);
     if (!handlers) return;
     setBrollUploadPct(0);
-    setBrollUploadStatus("Initializing Backblaze B2 upload...");
+    setBrollUploadStatus("Preparing upload...");
     try {
       await handlers.onUploadBrollVideo(file, (pct, message) => {
         setBrollUploadPct(pct);
@@ -251,7 +252,7 @@ export function BrollPage({ handlers }: { handlers?: BrollActionHandlers }) {
       });
       setShowTargetUploader(false);
     } catch (err) {
-      setUploadError(err instanceof Error ? err.message : "Upload failed");
+      setUploadError(toUserErrorMessage(err, "brollUpload"));
     } finally {
       setBrollUploadPct(null);
       setBrollUploadStatus(null);
@@ -433,7 +434,7 @@ export function BrollPage({ handlers }: { handlers?: BrollActionHandlers }) {
                   }}
                 >
                   <Sparkles className="h-3.5 w-3.5 text-[#FF8847]" />
-                  {suggestedLoading ? "Searching Pixabay..." : "Find Suggested Clips"}
+                  {suggestedLoading ? "Searching..." : "Find Suggested Clips"}
                 </Button>
               )}
               <span className="font-mono text-xs text-[#8C8277]">
@@ -443,18 +444,10 @@ export function BrollPage({ handlers }: { handlers?: BrollActionHandlers }) {
           </div>
 
           {clipTab === "suggested" && suggestedError && (
-            <StatusBanner
-              variant="error"
-              title="Suggested stock search failed"
-              description={suggestedError}
-            />
+            <StatusBanner variant="error" title={GENERIC_ERROR_MESSAGE} />
           )}
           {clipTab === "manual" && manualError && (
-            <StatusBanner
-              variant="error"
-              title="Manual stock search failed"
-              description={manualError}
-            />
+            <StatusBanner variant="error" title={GENERIC_ERROR_MESSAGE} />
           )}
 
           {/* Gallery Results Grid */}
@@ -468,7 +461,7 @@ export function BrollPage({ handlers }: { handlers?: BrollActionHandlers }) {
                 </p>
               ) : (
                 <p className="mx-auto max-w-md text-xs leading-relaxed text-[#A49B91]">
-                  Search Pixabay for stock videos or images (e.g., &ldquo;Nature&rdquo;,
+                  Search for stock videos or images (e.g., &ldquo;Nature&rdquo;,
                   &ldquo;Technology&rdquo;, &ldquo;Coffee&rdquo;) using the search field above.
                 </p>
               )}
@@ -609,9 +602,7 @@ export function BrollPage({ handlers }: { handlers?: BrollActionHandlers }) {
               />
             )}
 
-            {uploadError && (
-              <StatusBanner variant="error" title="Upload failed" description={uploadError} />
-            )}
+            {uploadError && <StatusBanner variant="error" title={GENERIC_ERROR_MESSAGE} />}
 
             <div className="flex flex-wrap items-center gap-2">
               <Button
@@ -654,21 +645,11 @@ export function BrollPage({ handlers }: { handlers?: BrollActionHandlers }) {
             )}
 
             {brollTranscriptionError && (
-              <StatusBanner
-                variant="error"
-                title="Transcription failed"
-                description={brollTranscriptionError}
-              />
+              <StatusBanner variant="error" title={GENERIC_ERROR_MESSAGE} />
             )}
           </div>
 
-          {keywordsError && (
-            <StatusBanner
-              variant="error"
-              title="Keyword generation failed"
-              description={keywordsError}
-            />
-          )}
+          {keywordsError && <StatusBanner variant="error" title={GENERIC_ERROR_MESSAGE} />}
 
           {/* Timestamped Transcript List matching Reference 3 */}
           {transcript === null ? (
@@ -894,15 +875,7 @@ export function BrollPage({ handlers }: { handlers?: BrollActionHandlers }) {
 
         {brollComposeError && (
           <div className="mt-4 space-y-2">
-            <StatusBanner
-              variant="error"
-              title={
-                brollComposeUploadRetryable
-                  ? "Cloud storage upload failed"
-                  : "B-roll Generation Error"
-              }
-              description={brollComposeError}
-            />
+            <StatusBanner variant="error" title={GENERIC_ERROR_MESSAGE} />
             {brollComposeUploadRetryable && handlers?.onRetryBrollUpload && (
               <div className="flex justify-end">
                 <Button
@@ -911,7 +884,7 @@ export function BrollPage({ handlers }: { handlers?: BrollActionHandlers }) {
                   onClick={() => handlers.onRetryBrollUpload?.()}
                 >
                   <RotateCcw className="h-3.5 w-3.5" />
-                  Retry Cloud Upload
+                  Retry Upload
                 </Button>
               </div>
             )}
