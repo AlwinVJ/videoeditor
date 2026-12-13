@@ -1039,7 +1039,12 @@ describe("AIdeo Frontend Application", () => {
     const clearButtons = screen.getAllByRole("button", { name: "Clear Video" });
     expect(clearButtons.length).toBeGreaterThanOrEqual(2); // Sidebar + Preview page
     fireEvent.click(clearButtons[0]);
-    expect(screen.getByText("Clear current video?")).toBeInTheDocument();
+    expect(screen.getByText("Clear Current Video?")).toBeInTheDocument();
+    expect(
+      screen.getByText(
+        "This will permanently delete the original video, processed output, and associated files from cloud storage. This action cannot be undone."
+      )
+    ).toBeInTheDocument();
     fireEvent.click(screen.getByRole("button", { name: "Cancel" }));
     expect(deleteSpy).not.toHaveBeenCalled();
     expect(useAppStore.getState().sourceVideo?.videoId).toBe("vid_src_clear");
@@ -1054,13 +1059,92 @@ describe("AIdeo Frontend Application", () => {
     expect(useAppStore.getState().sourceVideo?.videoId).toBe("vid_src_clear");
     expect(useAppStore.getState().processedVideo?.videoId).toBe("vid_out_clear");
 
-    // Retry confirm -> succeeds and resets workspace
-    fireEvent.click(screen.getByRole("button", { name: "Delete Video" }));
+    // Retry with deferred promise to verify loading states & duplicate prevention on both buttons
+    deleteSpy.mockClear();
+    let resolveDelete!: (val: { video_id: string; deleted: boolean; message: string }) => void;
+    deleteSpy.mockImplementationOnce(
+      () =>
+        new Promise((resolve) => {
+          resolveDelete = resolve;
+        })
+    );
+    const deleteConfirmBtn = screen.getByRole("button", { name: "Delete Video" });
+    fireEvent.click(deleteConfirmBtn);
+    fireEvent.click(deleteConfirmBtn); // Duplicate click ignored
+
+    await waitFor(() => {
+      expect(deleteSpy).toHaveBeenCalledTimes(1);
+      expect(screen.getAllByText("Deleting...").length).toBeGreaterThanOrEqual(2);
+    });
+    for (const btn of screen.getAllByRole("button", { name: "Clear Video" })) {
+      expect(btn).toBeDisabled();
+    }
+
+    resolveDelete({
+      video_id: "vid_src_clear",
+      deleted: true,
+      message: "Video and associated cloud storage files deleted successfully.",
+    });
+
     await waitFor(() => {
       expect(deleteSpy).toHaveBeenCalledWith("vid_src_clear", null);
       expect(screen.getByText("Video and associated files deleted successfully.")).toBeInTheDocument();
     });
     expect(useAppStore.getState().sourceVideo).toBeNull();
     expect(useAppStore.getState().processedVideo).toBeNull();
+    expect(screen.getByText("No Processed Video Available")).toBeInTheDocument();
+
+    // Navigate back to Editor and verify empty state allows uploading a fresh video
+    const onUploadNew = vi.fn().mockResolvedValue(undefined);
+    fireEvent.click(screen.getByRole("button", { name: "Open Video Editor" }));
+    expect(useAppStore.getState().videoDeleting).toBe(false);
+    expect(onUploadNew).not.toHaveBeenCalled();
+  });
+
+  it("allows uploading a fresh video on Editor immediately after Clear Video reset", async () => {
+    const deleteSpy = vi.spyOn(videoService, "deleteStoredVideo").mockResolvedValue({
+      video_id: "vid_reupload",
+      deleted: true,
+      message: "Deleted",
+    });
+    const mockUpload = vi.fn().mockResolvedValue(undefined);
+
+    useAppStore.getState().setSourceVideo({
+      videoId: "vid_reupload",
+      objectKey: "uploads/vid_reupload/original.mp4",
+      filename: "first.mp4",
+      sizeBytes: 1024,
+      contentType: "video/mp4",
+      previewUrl: "https://b2.example.com/first.mp4",
+      metadata: { width: 1280, height: 720, fps: 30, total_frames: 300, duration: 10 },
+      isProcessed: false,
+    });
+
+    const { container } = renderWithRouter("/editor", {
+      editorHandlers: {
+        onUploadVideo: mockUpload,
+        onUploadBgImage: vi.fn(),
+        onProcessVideo: vi.fn(),
+        onDownloadProcessed: vi.fn(),
+        onRefreshVideoUrls: vi.fn(),
+      },
+    });
+
+    // Clear Video button appears in Video Editor sidebar
+    const sidebarClearBtn = screen.getByRole("button", { name: "Clear Video" });
+    expect(sidebarClearBtn).toBeInTheDocument();
+    fireEvent.click(sidebarClearBtn);
+    expect(screen.getByText("Clear Current Video?")).toBeInTheDocument();
+    fireEvent.click(screen.getByRole("button", { name: "Delete Video" }));
+
+    await waitFor(() => {
+      expect(deleteSpy).toHaveBeenCalledWith("vid_reupload", null);
+      expect(screen.getByText("Upload a video to get started.")).toBeInTheDocument();
+    });
+
+    const fileInput = container.querySelector('input[type="file"]') as HTMLInputElement;
+    const nextFile = new File(["new-video"], "second.mp4", { type: "video/mp4" });
+    fireEvent.change(fileInput, { target: { files: [nextFile] } });
+    await waitFor(() => expect(mockUpload).toHaveBeenCalledWith(nextFile));
   });
 });

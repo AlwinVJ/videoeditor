@@ -489,3 +489,127 @@ def test_workspace_delete_reports_partial_failure_and_blocks_active_jobs(test_co
     conflict = client.delete("/api/videos/vid_busy_del")
     assert conflict.status_code == 409
     assert busy_key in objects
+
+
+def test_workspace_delete_covers_missing_id_failed_job_missing_b2_permissions_and_unrelated_guard(
+    test_context, monkeypatch
+):
+    from botocore.exceptions import ClientError
+    from schemas.processing import JobStatus
+
+    client = test_context["client"]
+    objects = test_context["objects"]
+    storage = test_context["storage"]
+    video_svc = test_context["video_svc"]
+    proc_svc = test_context["proc_svc"]
+    settings = test_context["settings"]
+
+    # 1. Truly missing video ID returns 404 (not falsely 200 idempotent)
+    missing_id_resp = client.delete("/api/videos/vid_never_created")
+    assert missing_id_resp.status_code == 404
+
+    # 2. Failed processing job + unprocessed video cleanup
+    orig_failed_key = "uploads/vid_failed_ws/original.mp4"
+    objects[orig_failed_key] = {"size": 128, "content_type": "video/mp4"}
+    video_svc.save_record(
+        VideoRecord(
+            video_id="vid_failed_ws",
+            object_key=orig_failed_key,
+            filename="failed.mp4",
+            download_filename="failed.mp4",
+            content_type="video/mp4",
+            size_bytes=128,
+        )
+    )
+    failed_dir = settings.TEMP_DIR / "jobs" / "job_failed_ws"
+    failed_dir.mkdir(parents=True, exist_ok=True)
+    failed_out = failed_dir / "processed_failed.mp4"
+    failed_out.write_bytes(b"retained-output")
+    failed_job = proc_svc.create_job(job_type="video_effect", video_id="vid_failed_ws", message="Failed")
+    proc_svc.update_job(
+        failed_job.job_id,
+        status=JobStatus.FAILED,
+        error="Timeout",
+        upload_retryable=True,
+        local_output_path=str(failed_out),
+        job_dir_path=str(failed_dir),
+    )
+
+    del_failed = client.delete("/api/videos/vid_failed_ws")
+    assert del_failed.status_code == 200
+    assert orig_failed_key not in objects
+    assert not failed_dir.exists()
+    assert del_failed.json()["cleaned_job_count"] == 1
+
+    # 3. Missing B2 object still clears backend metadata accurately (reported in not_found_keys)
+    ghost_key = "uploads/vid_ghost_b2/original.mp4"
+    video_svc.save_record(
+        VideoRecord(
+            video_id="vid_ghost_b2",
+            object_key=ghost_key,
+            filename="ghost.mp4",
+            download_filename="ghost.mp4",
+            content_type="video/mp4",
+            size_bytes=128,
+        )
+    )
+    ghost_resp = client.delete("/api/videos/vid_ghost_b2")
+    assert ghost_resp.status_code == 200
+    assert ghost_key in ghost_resp.json()["not_found_keys"]
+    assert ghost_resp.json()["deleted_keys"] == []
+
+    # 4. B2 permission failure returns 403 and preserves metadata + object
+    perm_key = "uploads/vid_perm_err/original.mp4"
+    objects[perm_key] = {"size": 128, "content_type": "video/mp4"}
+    video_svc.save_record(
+        VideoRecord(
+            video_id="vid_perm_err",
+            object_key=perm_key,
+            filename="perm.mp4",
+            download_filename="perm.mp4",
+            content_type="video/mp4",
+            size_bytes=128,
+        )
+    )
+    real_delete = storage.delete_object
+
+    def deny_delete(object_key, purge_all_versions=True):
+        if object_key == perm_key:
+            from services.storage_service import StoragePermissionError
+
+            raise StoragePermissionError(f"Permission denied while deleting object '{perm_key}'.")
+        return real_delete(object_key, purge_all_versions=purge_all_versions)
+
+    monkeypatch.setattr(storage, "delete_object", deny_delete)
+    perm_resp = client.delete("/api/videos/vid_perm_err")
+    assert perm_resp.status_code == 403
+    assert perm_key in objects
+    monkeypatch.setattr(storage, "delete_object", real_delete)
+
+    # 5. Attempt to delete an unrelated object via background_video_id is rejected (400)
+    other_key = "uploads/vid_untouched/original.mp4"
+    objects[other_key] = {"size": 128, "content_type": "video/mp4"}
+    video_svc.save_record(
+        VideoRecord(
+            video_id="vid_untouched",
+            object_key=other_key,
+            filename="untouched.mp4",
+            download_filename="untouched.mp4",
+            content_type="video/mp4",
+            size_bytes=128,
+        )
+    )
+    bad_bg_resp = client.delete("/api/videos/vid_perm_err?background_video_id=vid_untouched")
+    assert bad_bg_resp.status_code == 400
+    assert other_key in objects
+
+    # 6. Starting processing while video deletion is in progress returns 409 Conflict
+    video_svc._deleting_video_ids.add("vid_untouched")
+    try:
+        proc_conflict = client.post(
+            "/api/processing/start",
+            json={"video_id": "vid_untouched", "effect": "blur", "blur_level": "medium"},
+        )
+        assert proc_conflict.status_code == 409
+    finally:
+        video_svc._deleting_video_ids.discard("vid_untouched")

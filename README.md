@@ -273,16 +273,11 @@ See [docs/backblaze-b2-setup.md](docs/backblaze-b2-setup.md) for step-by-step in
 | `POST` | `/api/uploads/multipart/presign-part` | Generate short-lived presigned `upload_part` URL for retryable chunk upload |
 | `POST` | `/api/uploads/multipart/complete` | Complete multipart upload & validate assembled object size/container/duration |
 | `POST` | `/api/uploads/multipart/abort` | Abort cancelled or failed multipart upload session in Backblaze B2 |
-| `POST` | `/api/processing/start` | Queue asynchronous background segmentation/effect job (`409` if job active) |
+| `POST` | `/api/processing/start` | Queue asynchronous background segmentation/effect job (`409` if job active or video deleting) |
 | `GET` | `/api/processing/{job_id}` | Poll background processing status and real frame progress |
 | `GET` | `/api/videos/{video_id}` | Fetch video metadata and short-lived presigned preview URL |
 | `GET` | `/api/videos/{video_id}/download` | Generate presigned GET URL with clean attachment filename |
 | `DELETE` | `/api/videos/{video_id}` | Idempotently purge video workspace (source, processed outputs, exclusive backgrounds, temp files) from B2 |
-
-### Video Processing Lifecycle & Cloud Workspace Cleanup
-
-- **`Process Video` Button Lifecycle (Editor):** Disabled when no video is uploaded (`Upload a video to get started.`), while an upload is in progress, while a processing/upload job is active (`queued` / `processing`), and after processing completes. Modifying effect settings (`effect`, `blurLevel`, or custom `backgroundImage`) after completion resets the completed state so you can reprocess using the existing B2 source video without re-uploading.
-- **`Clear Video` Action (Sidebar & Preview):** Prompts for confirmation before calling `DELETE /api/videos/{video_id}` to remove the original video, any derived processed/B-roll outputs, exclusively linked custom background images, and temporary backend job files while leaving unrelated B2 objects untouched. On partial deletion failure, failed records are retained so cleanup can be retried cleanly.
 | `POST` | `/api/broll/transcribe` | Queue asynchronous audio extraction + Groq Whisper transcription |
 | `POST` | `/api/broll/keywords` | Generate visual stock keywords from transcript via Groq LLM |
 | `POST` | `/api/broll/stock/suggested` | Search Pixabay videos from AI keywords with placement previews |
@@ -290,6 +285,11 @@ See [docs/backblaze-b2-setup.md](docs/backblaze-b2-setup.md) for step-by-step in
 | `POST` | `/api/broll/placements/calculate` | Compute non-overlapping cutaway timeline intervals |
 | `POST` | `/api/broll/compose` | Queue asynchronous multi-clip FFmpeg B-roll composition job |
 | `GET` | `/api/broll/{job_id}` | Poll transcription or B-roll composition job status |
+
+### Video Processing Lifecycle & Cloud Workspace Cleanup
+
+- **`Process Video` Button Lifecycle (Editor):** Disabled when no video is uploaded (`Upload a video to get started.`), while an upload is in progress, while a processing/upload job or deletion is active, and after processing completes. Modifying effect settings (`effect`, `blurLevel`, or custom `backgroundImage`) after completion resets the completed state so you can reprocess using the existing B2 source video without re-uploading.
+- **`Clear Video` Action (Sidebar & Preview):** Prompts with `"Clear Current Video?"` before calling `DELETE /api/videos/{video_id}` (with trusted metadata resolution; never accepts raw B2 object keys from clients) to remove the original video, any derived processed/B-roll outputs, exclusively linked custom background images, and temporary backend job files while leaving unrelated B2 objects untouched. Returns `404` on unknown IDs, `200` idempotently on repeated deletes or missing B2 objects, `403` on permission failure, `409` on active jobs, and `502` on partial failure while keeping failed records retryable.
 
 ---
 
