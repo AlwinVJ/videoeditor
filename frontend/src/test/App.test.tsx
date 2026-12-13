@@ -16,6 +16,7 @@ import { isValidHealthResponse } from "@/services/healthService";
 import { UploadCancelledError, uploadAssetToB2, type UploadStatusState } from "@/services/uploadService";
 import { useAppStore } from "@/store/useAppStore";
 import * as healthService from "@/services/healthService";
+import * as videoService from "@/services/videoService";
 
 const MOCK_LIMITS = {
   max_upload_size_mb: 1024,
@@ -929,5 +930,137 @@ describe("AIdeo Frontend Application", () => {
     // Remove one segment
     fireEvent.click(screen.getByLabelText("Remove segment 3"));
     expect(useAppStore.getState().timelineSegments).toHaveLength(2);
+  });
+
+  it("enforces Process Video button lifecycle across upload, processing, completion, failure, and settings change", async () => {
+    renderWithRouter("/editor");
+
+    // 1. No video uploaded -> disabled + prompt
+    expect(screen.getByText("Upload a video to get started.")).toBeInTheDocument();
+    expect(screen.getByRole("button", { name: /Process Video/i })).toBeDisabled();
+
+    // 2. Upload in progress -> disabled
+    useAppStore.getState().setUploadProgress(35, "Uploading part 1/2...");
+    await waitFor(() => {
+      expect(screen.getByRole("button", { name: /Uploading Video/i })).toBeDisabled();
+    });
+
+    // 3. Upload completed -> enabled
+    useAppStore.getState().setUploadProgress(null, null);
+    useAppStore.getState().setSourceVideo({
+      videoId: "vid_life",
+      objectKey: "uploads/vid_life/original.mp4",
+      filename: "life.mp4",
+      sizeBytes: 1024000,
+      contentType: "video/mp4",
+      previewUrl: "https://b2.example.com/life.mp4",
+      metadata: { width: 1280, height: 720, fps: 30, total_frames: 300, duration: 10 },
+      isProcessed: false,
+    });
+    await waitFor(() => {
+      expect(screen.getByRole("button", { name: /Process Video/i })).not.toBeDisabled();
+    });
+
+    // 4. Processing in progress -> disabled
+    useAppStore.getState().setProcessingState({
+      processingStatus: "processing",
+      processingProgress: 50,
+    });
+    await waitFor(() => {
+      expect(screen.getByRole("button", { name: /Processing\.\.\./i })).toBeDisabled();
+    });
+
+    // 5. Processing completed -> disabled
+    useAppStore.getState().setProcessingState({
+      processingStatus: "completed",
+      processingProgress: 100,
+    });
+    await waitFor(() => {
+      expect(screen.getByRole("button", { name: /Processed/i })).toBeDisabled();
+    });
+
+    // 6. Changing settings invalidates completed state and allows reprocessing without deleting source
+    useAppStore.getState().setBlurLevel("strong");
+    await waitFor(() => {
+      expect(screen.getByText("Edit settings changed")).toBeInTheDocument();
+      expect(screen.getByRole("button", { name: /Process Video/i })).not.toBeDisabled();
+    });
+    expect(useAppStore.getState().sourceVideo?.videoId).toBe("vid_life");
+
+    // 7. Failed processing allows retry
+    useAppStore.getState().setProcessingState({
+      processingStatus: "failed",
+      processingError: "Temporary decode error",
+    });
+    await waitFor(() => {
+      expect(screen.getByRole("button", { name: /Process Video/i })).not.toBeDisabled();
+    });
+  });
+
+  it("supports Clear Video from sidebar and Preview page with confirmation, B2 deletion, and error preservation", async () => {
+    const deleteSpy = vi.spyOn(videoService, "deleteStoredVideo").mockResolvedValue({
+      video_id: "vid_src_clear",
+      deleted: true,
+      deleted_keys: ["uploads/vid_src_clear/original.mp4", "processed/job_1/output.mp4"],
+      failed_keys: [],
+      message: "Video and associated cloud storage files deleted successfully.",
+    });
+
+    useAppStore.getState().setSourceVideo({
+      videoId: "vid_src_clear",
+      objectKey: "uploads/vid_src_clear/original.mp4",
+      filename: "clear_me.mp4",
+      sizeBytes: 1024000,
+      contentType: "video/mp4",
+      previewUrl: "https://b2.example.com/orig.mp4",
+      metadata: { width: 1280, height: 720, fps: 30, total_frames: 300, duration: 10 },
+      isProcessed: false,
+    });
+    useAppStore.getState().setProcessingState({
+      processingStatus: "completed",
+      processingProgress: 100,
+    });
+    useAppStore.getState().setProcessedVideo({
+      videoId: "vid_out_clear",
+      objectKey: "processed/job_1/output.mp4",
+      filename: "processed_clear_me.mp4",
+      downloadFilename: "processed_clear_me.mp4",
+      sizeBytes: 2048000,
+      contentType: "video/mp4",
+      previewUrl: "https://b2.example.com/out.mp4",
+      metadata: { width: 1280, height: 720, fps: 30, total_frames: 300, duration: 10 },
+      isProcessed: true,
+      sourceVideoId: "vid_src_clear",
+    });
+
+    renderWithRouter("/preview");
+
+    // Click sidebar Clear Video -> Cancel preserves state and skips API delete
+    const clearButtons = screen.getAllByRole("button", { name: "Clear Video" });
+    expect(clearButtons.length).toBeGreaterThanOrEqual(2); // Sidebar + Preview page
+    fireEvent.click(clearButtons[0]);
+    expect(screen.getByText("Clear current video?")).toBeInTheDocument();
+    fireEvent.click(screen.getByRole("button", { name: "Cancel" }));
+    expect(deleteSpy).not.toHaveBeenCalled();
+    expect(useAppStore.getState().sourceVideo?.videoId).toBe("vid_src_clear");
+
+    // Trigger from Preview page Clear Video button and fail first -> state preserved
+    deleteSpy.mockRejectedValueOnce(new Error("B2 network timeout"));
+    fireEvent.click(screen.getAllByRole("button", { name: "Clear Video" })[1]);
+    fireEvent.click(screen.getByRole("button", { name: "Delete Video" }));
+    await waitFor(() => {
+      expect(screen.getByText("B2 network timeout")).toBeInTheDocument();
+    });
+    expect(useAppStore.getState().sourceVideo?.videoId).toBe("vid_src_clear");
+    expect(useAppStore.getState().processedVideo?.videoId).toBe("vid_out_clear");
+
+    // Retry confirm -> succeeds and resets workspace
+    fireEvent.click(screen.getByRole("button", { name: "Delete Video" }));
+    await waitFor(() => {
+      expect(deleteSpy).toHaveBeenCalledWith("vid_src_clear", null);
+      expect(screen.getByText("Video and associated files deleted successfully.")).toBeInTheDocument();
+    });
+    expect(useAppStore.getState().sourceVideo).toBeNull();
+    expect(useAppStore.getState().processedVideo).toBeNull();
   });
 });

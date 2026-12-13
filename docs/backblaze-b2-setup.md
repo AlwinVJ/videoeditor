@@ -75,7 +75,10 @@ All objects are organized strictly under backend-controlled prefixes:
 
 Backblaze B2 buckets retain prior file versions by default unless lifecycle rules are configured. Simply calling a non-versioned `delete_object` creates a hide marker while older versions remain stored.
 
-- In application deletes (`DELETE /api/videos/{video_id}`), `B2StorageService.delete_object(..., purge_all_versions=True)` queries `list_object_versions` and removes both `Versions` and `DeleteMarkers`.
+- In application workspace deletes (`DELETE /api/videos/{video_id}` via **Clear Video**), `VideoService.delete_video_workspace` resolves the video lineage (original uploaded file, derived processed/B-roll outputs, and custom background images not referenced by other videos' jobs) and deletes them through `B2StorageService.delete_objects_batch(..., purge_all_versions=True)`:
+  - `delete_object(..., purge_all_versions=True)` paginates `list_object_versions` and removes both `Versions` and `DeleteMarkers` matching each exact key when B2 list/version permissions allow.
+  - If version listing falls back to single `delete_object`, Backblaze B2 hides the current object version until bucket lifecycle rules permanently remove historical versions.
+  - Deletion is idempotent (missing/already-deleted objects do not fail repeat calls), blocks with HTTP `409` while a processing job is active for that video, and reports any per-key failure with HTTP `502` (`deleted_keys` / `failed_keys`) while retaining failed records so retry succeeds cleanly.
 - Configure **Lifecycle Rules** in Backblaze B2 (**Bucket Settings -> Lifecycle Settings -> Use custom lifecycle rules**) to automatically expire temporary and old files even if a job or client disconnects unexpectedly:
 
 | Prefix | Days Before Hiding (`daysFromUploadingToHiding`) | Days After Hiding Before Deleting (`daysFromHidingToDeleting`) | Purpose |

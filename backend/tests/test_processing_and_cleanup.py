@@ -290,3 +290,202 @@ def test_broll_compose_output_upload_failure_and_retry_upload(test_context, monk
     dl = client.get(f"/api/videos/{retried_payload['output_video_id']}/download")
     assert dl.status_code == 200
     assert dl.json()["filename"] == "broll_Module_24.mp4"
+
+
+def test_duplicate_processing_job_returns_409_conflict(test_context):
+    from schemas.processing import JobStatus
+
+    client = test_context["client"]
+    video_svc = test_context["video_svc"]
+    proc_svc = test_context["proc_svc"]
+
+    video_svc.save_record(
+        VideoRecord(
+            video_id="vid_dup_guard",
+            object_key="uploads/vid_dup_guard/original.mp4",
+            filename="sample.mp4",
+            download_filename="sample.mp4",
+            content_type="video/mp4",
+            size_bytes=1024,
+        )
+    )
+    active_job = proc_svc.create_job(
+        job_type="video_effect",
+        video_id="vid_dup_guard",
+        message="Active job",
+    )
+    proc_svc.update_job(active_job.job_id, status=JobStatus.PROCESSING, progress=40)
+
+    dup_resp = client.post(
+        "/api/processing/start",
+        json={"video_id": "vid_dup_guard", "effect": "blur", "blur_level": "medium"},
+    )
+    assert dup_resp.status_code == 409
+
+
+def test_workspace_delete_removes_associated_assets_and_is_idempotent(test_context):
+    from schemas.processing import JobStatus
+
+    client = test_context["client"]
+    objects = test_context["objects"]
+    video_svc = test_context["video_svc"]
+    proc_svc = test_context["proc_svc"]
+    settings = test_context["settings"]
+
+    # Register target workspace: source video, custom background, processed output, temp dir
+    orig_key = "uploads/vid_ws1/original.mp4"
+    bg_key = "uploads/bg_ws1/bg.png"
+    out_key = "processed/job_ws1/output.mp4"
+    other_key = "uploads/vid_other/original.mp4"
+
+    for k in (orig_key, bg_key, out_key, other_key):
+        objects[k] = {"size": 512, "content_type": "video/mp4"}
+
+    src_rec = VideoRecord(
+        video_id="vid_ws1",
+        object_key=orig_key,
+        filename="lesson.mp4",
+        download_filename="lesson.mp4",
+        content_type="video/mp4",
+        size_bytes=512,
+    )
+    bg_rec = VideoRecord(
+        video_id="bg_ws1",
+        object_key=bg_key,
+        filename="bg.png",
+        download_filename="bg.png",
+        content_type="image/png",
+        size_bytes=512,
+        asset_kind="background_image",
+    )
+    other_rec = VideoRecord(
+        video_id="vid_other",
+        object_key=other_key,
+        filename="other.mp4",
+        download_filename="other.mp4",
+        content_type="video/mp4",
+        size_bytes=512,
+    )
+    video_svc.save_record(src_rec)
+    video_svc.save_record(bg_rec)
+    video_svc.save_record(other_rec)
+    out_rec = video_svc.register_processed_video(
+        video_id="out_ws1",
+        object_key=out_key,
+        source_record=src_rec,
+        size_bytes=512,
+        metadata=None,
+        effect_applied="replace",
+    )
+
+    job_dir = settings.TEMP_DIR / "jobs" / "job_ws1"
+    job_dir.mkdir(parents=True, exist_ok=True)
+    (job_dir / "processed_lesson.mp4").write_bytes(b"temp")
+    job = proc_svc.create_job(
+        job_type="video_effect",
+        video_id="vid_ws1",
+        message="Done",
+        background_image_key=bg_key,
+        background_video_id="bg_ws1",
+    )
+    proc_svc.update_job(
+        job.job_id,
+        status=JobStatus.COMPLETED,
+        output_video_id=out_rec.video_id,
+        job_dir_path=str(job_dir),
+    )
+
+    resp = client.delete("/api/videos/vid_ws1")
+    assert resp.status_code == 200
+    body = resp.json()
+    assert body["deleted"] is True
+    assert set(body["deleted_keys"]) == {orig_key, out_key, bg_key}
+    assert body["failed_keys"] == []
+    assert body["cleaned_job_count"] == 1
+    assert not job_dir.exists()
+
+    # Unrelated video must remain intact
+    assert other_key in objects
+    assert video_svc.get_record("vid_other").object_key == other_key
+
+    # Repeat DELETE must succeed idempotently
+    repeat = client.delete("/api/videos/vid_ws1")
+    assert repeat.status_code == 200
+    assert repeat.json()["deleted"] is True
+    assert repeat.json()["already_deleted"] is True
+
+
+def test_workspace_delete_reports_partial_failure_and_blocks_active_jobs(test_context, monkeypatch):
+    from botocore.exceptions import ClientError
+    from schemas.processing import JobStatus
+
+    client = test_context["client"]
+    objects = test_context["objects"]
+    storage = test_context["storage"]
+    video_svc = test_context["video_svc"]
+    proc_svc = test_context["proc_svc"]
+
+    orig_key = "uploads/vid_partial/original.mp4"
+    out_key = "processed/job_partial/output.mp4"
+    objects[orig_key] = {"size": 256, "content_type": "video/mp4"}
+    objects[out_key] = {"size": 256, "content_type": "video/mp4"}
+
+    src_rec = VideoRecord(
+        video_id="vid_partial",
+        object_key=orig_key,
+        filename="partial.mp4",
+        download_filename="partial.mp4",
+        content_type="video/mp4",
+        size_bytes=256,
+    )
+    video_svc.save_record(src_rec)
+    video_svc.register_processed_video(
+        video_id="out_partial",
+        object_key=out_key,
+        source_record=src_rec,
+        size_bytes=256,
+        metadata=None,
+        effect_applied="blur",
+    )
+
+    real_delete = storage.delete_object
+
+    def fail_on_output(object_key, purge_all_versions=True):
+        if object_key == out_key:
+            raise ClientError({"Error": {"Code": "InternalError", "Message": "B2 error"}}, "DeleteObject")
+        return real_delete(object_key, purge_all_versions=purge_all_versions)
+
+    monkeypatch.setattr(storage, "delete_object", fail_on_output)
+    partial_resp = client.delete("/api/videos/vid_partial")
+    assert partial_resp.status_code == 502
+    partial_body = partial_resp.json()
+    assert orig_key in partial_body["deleted_keys"]
+    assert out_key in partial_body["failed_keys"]
+    assert orig_key not in objects
+    assert out_key in objects
+
+    # Retrying remaining output after transient failure succeeds
+    monkeypatch.setattr(storage, "delete_object", real_delete)
+    retry_resp = client.delete("/api/videos/out_partial")
+    assert retry_resp.status_code == 200
+    assert out_key not in objects
+
+    # Active processing job blocks deletion with 409 Conflict
+    busy_key = "uploads/vid_busy_del/original.mp4"
+    objects[busy_key] = {"size": 256, "content_type": "video/mp4"}
+    video_svc.save_record(
+        VideoRecord(
+            video_id="vid_busy_del",
+            object_key=busy_key,
+            filename="busy.mp4",
+            download_filename="busy.mp4",
+            content_type="video/mp4",
+            size_bytes=256,
+        )
+    )
+    job = proc_svc.create_job(job_type="video_effect", video_id="vid_busy_del", message="Running")
+    proc_svc.update_job(job.job_id, status=JobStatus.PROCESSING, progress=15)
+
+    conflict = client.delete("/api/videos/vid_busy_del")
+    assert conflict.status_code == 409
+    assert busy_key in objects
