@@ -1,0 +1,20 @@
+# Local environment overrides (pass VITE_API_BASE_URL as Docker build arg)
+.env
+.env.*
+!.env.example
+
+# Dependencies & build caches (rebuilt cleanly inside container)
+node_modules/
+dist/
+.vite/
+*.tsbuildinfo
+coverage/
+
+# Git, OS & editor files
+.git/
+.gitignore
+.DS_Store
+Thumbs.db
+.vscode/
+.idea/
+*.log
