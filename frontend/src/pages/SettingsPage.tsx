@@ -168,12 +168,15 @@ export function SettingsPage() {
     (activeLimits ? activeLimits.max_upload_size_mb * 1024 * 1024 : null);
 
   return (
-    <div className="space-y-6">
+    <div className="space-y-6 pb-6">
       {/* Header */}
-      <div className="flex flex-wrap items-end justify-between gap-4">
+      <div className="flex flex-wrap items-end justify-between gap-4 border-b border-[#211C18] pb-4">
         <div>
-          <h1 className="text-2xl font-bold tracking-tight text-white sm:text-3xl">Settings</h1>
-          <p className="mt-1 text-sm text-[#8D91A5]">
+          <div className="font-mono text-[11px] uppercase tracking-[0.2em] text-[#8C8277]">
+            SYSTEM · DIAGNOSTICS
+          </div>
+          <h1 className="mt-1 font-editorial text-4xl text-[#F2EEE8]">Settings</h1>
+          <p className="mt-1 text-xs text-[#A49B91]">
             Backend connectivity diagnostics, service health, and processing limits.
           </p>
         </div>
@@ -231,8 +234,8 @@ export function SettingsPage() {
         <Card className="space-y-4">
           <div className="flex items-center justify-between gap-3">
             <div className="flex items-center gap-2">
-              <Server className="h-4 w-4 text-[#9B82FF]" />
-              <h2 className="text-sm font-semibold text-white">Backend Services</h2>
+              <Server className="h-4 w-4 text-[#FF8847]" />
+              <h2 className="text-sm font-semibold text-[#F2EEE8]">Backend Services</h2>
             </div>
 
             {backendHealth ? (
@@ -247,22 +250,22 @@ export function SettingsPage() {
             )}
           </div>
 
-          <div className="space-y-2 rounded-xl border border-[#222436] bg-[#0E0F17] p-3 text-xs">
+          <div className="space-y-2 rounded-xl border border-[#241F1B] bg-[#0E0C0A] p-3 text-xs">
             <div className="flex items-center justify-between gap-2">
-              <span className="text-[#8D91A5]">Configured API URL</span>
-              <span className="truncate font-mono text-[#E5E7EB]">
+              <span className="text-[#8C8277]">Configured API URL</span>
+              <span className="truncate font-mono text-[#F2EEE8]">
                 {apiBaseUrl || "Not configured"}
               </span>
             </div>
             <div className="flex items-center justify-between gap-2">
-              <span className="text-[#8D91A5]">Environment</span>
-              <span className="font-medium text-white">
+              <span className="text-[#8C8277]">Environment</span>
+              <span className="font-medium text-[#F2EEE8]">
                 {backendHealth?.environment ?? "Unavailable"}
               </span>
             </div>
             <div className="flex items-center justify-between gap-2">
-              <span className="text-[#8D91A5]">Last Checked</span>
-              <span className="font-mono text-[#C4B5FD]">
+              <span className="text-[#8C8277]">Last Checked</span>
+              <span className="font-mono text-[#FF8847]">
                 {checkedTimestamp || "Not checked yet"}
               </span>
             </div>
@@ -274,14 +277,14 @@ export function SettingsPage() {
               return (
                 <div
                   key={key}
-                  className="space-y-1 rounded-xl border border-[#222436] bg-[#0E0F17] px-3.5 py-2.5"
+                  className="space-y-1 rounded-xl border border-[#241F1B] bg-[#0E0C0A] px-3.5 py-2.5"
                 >
                   <div className="flex flex-wrap items-center justify-between gap-2">
-                    <div className="flex min-w-0 items-center gap-2 text-xs font-medium text-[#E5E7EB]">
-                      <Icon className="h-3.5 w-3.5 shrink-0 text-[#8D91A5]" />
+                    <div className="flex min-w-0 items-center gap-2 text-xs font-medium text-[#F2EEE8]">
+                      <Icon className="h-3.5 w-3.5 shrink-0 text-[#8C8277]" />
                       <span className="whitespace-nowrap">{label}</span>
                       {diag?.version && (
-                        <span className="truncate rounded bg-[#181A27] px-1.5 py-0.5 font-mono text-[10px] text-[#9B82FF]">
+                        <span className="truncate rounded bg-[#181411] px-1.5 py-0.5 font-mono text-[10px] text-[#FF8847]">
                           {diag.version.split("-")[0]}
                         </span>
                       )}
@@ -296,7 +299,7 @@ export function SettingsPage() {
                     </div>
                   </div>
                   {diag?.message && (
-                    <p className="text-[11px] leading-relaxed text-[#7A7F99]">{diag.message}</p>
+                    <p className="text-[11px] leading-relaxed text-[#8C8277]">{diag.message}</p>
                   )}
                 </div>
               );
@@ -309,8 +312,8 @@ export function SettingsPage() {
           <Card className="space-y-4">
             <div className="flex items-center justify-between gap-2">
               <div className="flex items-center gap-2">
-                <Activity className="h-4 w-4 text-[#06B6D4]" />
-                <h2 className="text-sm font-semibold text-white">Processing Limits</h2>
+                <Activity className="h-4 w-4 text-[#FF8847]" />
+                <h2 className="text-sm font-semibold text-[#F2EEE8]">Processing Limits</h2>
               </div>
               {activeLimits ? (
                 <Badge variant="cyan">Synced from Backend</Badge>
@@ -320,43 +323,43 @@ export function SettingsPage() {
             </div>
 
             <div className="space-y-2.5 text-xs">
-              <div className="flex items-center justify-between rounded-xl border border-[#222436] bg-[#0E0F17] px-3.5 py-2.5">
-                <span className="text-[#8D91A5]">Maximum Upload Size</span>
-                <span className="font-semibold text-white">
+              <div className="flex items-center justify-between rounded-xl border border-[#241F1B] bg-[#0E0C0A] px-3.5 py-2.5">
+                <span className="text-[#8C8277]">Maximum Upload Size</span>
+                <span className="font-semibold text-[#F2EEE8]">
                   {uploadLimitLabel && uploadLimitBytes
                     ? `${uploadLimitLabel} (${uploadLimitBytes.toLocaleString("en-US")} bytes)`
                     : "Unavailable"}
                 </span>
               </div>
 
-              <div className="flex items-center justify-between rounded-xl border border-[#222436] bg-[#0E0F17] px-3.5 py-2.5">
-                <span className="text-[#8D91A5]">Max Video Duration</span>
-                <span className="font-semibold text-white">
+              <div className="flex items-center justify-between rounded-xl border border-[#241F1B] bg-[#0E0C0A] px-3.5 py-2.5">
+                <span className="text-[#8C8277]">Max Video Duration</span>
+                <span className="font-semibold text-[#F2EEE8]">
                   {activeLimits
                     ? `${activeLimits.max_video_duration_seconds}s (${Math.round(activeLimits.max_video_duration_seconds / 60)} min)`
                     : "Unavailable"}
                 </span>
               </div>
 
-              <div className="flex items-center justify-between rounded-xl border border-[#222436] bg-[#0E0F17] px-3.5 py-2.5">
-                <span className="text-[#8D91A5]">Max Concurrent Jobs</span>
-                <span className="font-semibold text-white">
+              <div className="flex items-center justify-between rounded-xl border border-[#241F1B] bg-[#0E0C0A] px-3.5 py-2.5">
+                <span className="text-[#8C8277]">Max Concurrent Jobs</span>
+                <span className="font-semibold text-[#F2EEE8]">
                   {activeLimits ? activeLimits.max_concurrent_jobs : "Unavailable"}
                 </span>
               </div>
 
-              <div className="flex items-center justify-between rounded-xl border border-[#222436] bg-[#0E0F17] px-3.5 py-2.5">
-                <span className="text-[#8D91A5]">Presigned URL Expiry</span>
-                <span className="font-semibold text-white">
+              <div className="flex items-center justify-between rounded-xl border border-[#241F1B] bg-[#0E0C0A] px-3.5 py-2.5">
+                <span className="text-[#8C8277]">Presigned URL Expiry</span>
+                <span className="font-semibold text-[#F2EEE8]">
                   {activeLimits
                     ? `${activeLimits.presigned_url_expiry_seconds}s (${Math.round(activeLimits.presigned_url_expiry_seconds / 60)} min)`
                     : "Unavailable"}
                 </span>
               </div>
 
-              <div className="flex items-center justify-between rounded-xl border border-[#222436] bg-[#0E0F17] px-3.5 py-2.5">
-                <span className="text-[#8D91A5]">Multipart Upload Part Size</span>
-                <span className="font-semibold text-white">
+              <div className="flex items-center justify-between rounded-xl border border-[#241F1B] bg-[#0E0C0A] px-3.5 py-2.5">
+                <span className="text-[#8C8277]">Multipart Upload Part Size</span>
+                <span className="font-semibold text-[#F2EEE8]">
                   {activeLimits?.multipart_part_size_bytes
                     ? `${formatFileSize(activeLimits.multipart_part_size_bytes)} (> ${formatFileSize(activeLimits.multipart_threshold_bytes)})`
                     : "Unavailable"}
@@ -367,16 +370,16 @@ export function SettingsPage() {
 
           <Card className="space-y-3">
             <div className="flex items-center gap-2">
-              <Database className="h-4 w-4 text-[#9B82FF]" />
-              <h2 className="text-sm font-semibold text-white">Client Workspace</h2>
+              <Database className="h-4 w-4 text-[#FF8847]" />
+              <h2 className="text-sm font-semibold text-[#F2EEE8]">Client Workspace</h2>
             </div>
-            <p className="text-xs leading-relaxed text-[#8D91A5]">
+            <p className="text-xs leading-relaxed text-[#A49B91]">
               Reset local editor selections, transcript state, and B-roll queue in this browser tab.
               This does not delete any videos or processed outputs stored in Backblaze B2.
             </p>
             <div className="flex flex-wrap items-center justify-between gap-3 pt-1">
-              <div className="flex items-center gap-1.5 text-[11px] text-[#7A7F99]">
-                <ShieldCheck className="h-3.5 w-3.5 text-[#10B981]" />
+              <div className="flex items-center gap-1.5 text-[11px] text-[#8C8277]">
+                <ShieldCheck className="h-3.5 w-3.5 text-[#34D399]" />
                 <span>Direct browser-to-B2 multipart uploads enabled</span>
               </div>
               <Button variant="secondary" size="sm" onClick={handleResetClient}>

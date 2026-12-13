@@ -45,14 +45,14 @@ export class ErrorBoundary extends React.Component<
     if (this.state.hasError) {
       return (
         <div className="flex min-h-[320px] items-center justify-center p-6">
-          <div className="w-full max-w-lg rounded-2xl border border-red-500/30 bg-[#14151f] p-6 text-center shadow-lg">
+          <div className="w-full max-w-lg rounded-2xl border border-red-500/30 bg-[#141210] p-6 text-center shadow-lg">
             <div className="mx-auto mb-3 flex h-11 w-11 items-center justify-center rounded-xl border border-red-500/30 bg-red-500/15 text-red-400">
               <AlertTriangle className="h-5 w-5" />
             </div>
-            <h2 className="text-lg font-semibold text-white">
+            <h2 className="font-editorial text-2xl text-[#F2EEE8]">
               {this.props.fallbackTitle || "Something went wrong"}
             </h2>
-            <p className="mt-1.5 text-sm text-[#8b90a7]">
+            <p className="mt-1.5 text-sm text-[#A49B91]">
               {this.state.error?.message ||
                 "An unexpected interface error occurred. Your session remains safe."}
             </p>
