@@ -67,7 +67,7 @@ function SingleTitleCardSection({
       {/* Live Visual Preview + Compact Configuration Fields matching Reference 3 */}
       <div className={cn("grid gap-5 sm:grid-cols-12", !config.enabled && "opacity-60")}>
         <div className="sm:col-span-5">
-          <div className="relative flex aspect-video w-full flex-col items-center justify-center overflow-hidden rounded-xl border border-[#29231F] bg-[#181411] p-3 text-center">
+          <div className="relative flex aspect-video min-h-[124px] w-full flex-col items-center justify-center overflow-hidden rounded-xl border border-[#29231F] bg-[#181411] p-4 text-center">
             {thumb && (
               <>
                 <img
@@ -181,9 +181,9 @@ function SingleTitleCardSection({
             </div>
           </div>
 
-          <div className="flex flex-wrap items-center justify-between gap-3 pt-1">
-            <div className="flex min-w-[140px] flex-1 items-center gap-2.5">
-              <label className="text-[11px] text-[#8C8277]" htmlFor={`${kind}-duration`}>
+          <div className="space-y-2.5 pt-1">
+            <div className="flex items-center gap-2">
+              <label className="shrink-0 text-[11px] text-[#8C8277]" htmlFor={`${kind}-duration`}>
                 Duration
               </label>
               <input
@@ -198,7 +198,7 @@ function SingleTitleCardSection({
                     duration: Math.max(1, Math.min(30, Number(e.target.value) || 4)),
                   })
                 }
-                className="h-1 flex-1 cursor-pointer appearance-none rounded-full bg-[#29231F] accent-[#FF8847]"
+                className="h-1 min-w-0 flex-1 cursor-pointer appearance-none rounded-full bg-[#29231F] accent-[#FF8847]"
               />
               <Input
                 id={`${kind}-duration`}
@@ -214,20 +214,23 @@ function SingleTitleCardSection({
                     duration: Math.max(1, Math.min(30, Number(e.target.value) || 4)),
                   })
                 }
-                className="h-7 w-14 text-center font-mono text-xs"
+                className="h-7 w-14 shrink-0 text-center font-mono text-xs"
               />
             </div>
 
-            <select
-              aria-label={`${labelPrefix} image fit`}
-              value={config.fit_mode}
-              disabled={disabled || !config.enabled}
-              onChange={(e) => onChange({ fit_mode: e.target.value as FitMode })}
-              className="h-7 rounded-md border border-[#29231F] bg-[#141210] px-2 text-[11px] text-[#A49B91]"
-            >
-              <option value="cover">Cover</option>
-              <option value="contain">Contain</option>
-            </select>
+            <div className="flex items-center justify-between gap-2">
+              <span className="text-[11px] text-[#8C8277]">Image fit</span>
+              <select
+                aria-label={`${labelPrefix} image fit`}
+                value={config.fit_mode}
+                disabled={disabled || !config.enabled}
+                onChange={(e) => onChange({ fit_mode: e.target.value as FitMode })}
+                className="h-7 rounded-md border border-[#29231F] bg-[#141210] px-2 text-[11px] text-[#A49B91]"
+              >
+                <option value="cover">Cover</option>
+                <option value="contain">Contain</option>
+              </select>
+            </div>
           </div>
         </div>
       </div>

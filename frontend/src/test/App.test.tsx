@@ -101,10 +101,10 @@ describe("AIdeo Frontend Application", () => {
   it("renders sidebar branding, main dashboard title, and workspace entry points", async () => {
     renderWithRouter("/");
 
-    expect(screen.getAllByText("AIdeo").length).toBeGreaterThanOrEqual(2);
-    expect(screen.getByText("Edit. Enhance. Create.")).toBeInTheDocument();
-    expect(screen.getByText("AI-Powered Video Editing Application")).toBeInTheDocument();
-    expect(screen.getByText("Background Removal")).toBeInTheDocument();
+    expect(screen.getByText("YOUR STUDIO")).toBeInTheDocument();
+    expect(screen.getByText(/Welcome back\./i)).toBeInTheDocument();
+    expect(screen.getByText(/What are we cutting today\?/i)).toBeInTheDocument();
+    expect(screen.getByText("Recent videos")).toBeInTheDocument();
     expect(screen.getByText("Start Editing")).toBeInTheDocument();
 
     await waitFor(() => {
@@ -116,15 +116,16 @@ describe("AIdeo Frontend Application", () => {
     renderWithRouter("/");
 
     fireEvent.click(screen.getByText("Start Editing"));
-    expect(screen.getByText("Upload Video")).toBeInTheDocument();
+    expect(screen.getByText("VIDEO EDITOR")).toBeInTheDocument();
     expect(screen.getByText("Edit Settings")).toBeInTheDocument();
+    expect(screen.getByRole("button", { name: /Blur background/i })).toBeInTheDocument();
 
     fireEvent.click(screen.getByText("AI B-roll", { selector: "nav span" }));
-    expect(screen.getByText("Upload Your Video")).toBeInTheDocument();
-    expect(screen.getByText("Transcribe Audio")).toBeInTheDocument();
-    expect(screen.getByText("Choose B-roll Clips")).toBeInTheDocument();
+    expect(screen.getByText("Fill in the picture")).toBeInTheDocument();
+    expect(screen.getByText("Transcript")).toBeInTheDocument();
+    expect(screen.getByText("Sequence")).toBeInTheDocument();
 
-    fireEvent.click(screen.getByText("Settings", { selector: "nav span" }));
+    fireEvent.click(screen.getByText("Settings"));
     expect(screen.getByText("Backend Services")).toBeInTheDocument();
   });
 
@@ -873,7 +874,7 @@ describe("AIdeo Frontend Application", () => {
       </MemoryRouter>
     );
 
-    // Switch media filter to Images and submit manual search
+    // Switch media filter to Images, submit manual search, then switch back to All media
     fireEvent.click(screen.getByRole("button", { name: "Images" }));
     expect(useAppStore.getState().mediaFilter).toBe("image");
 
@@ -881,6 +882,8 @@ describe("AIdeo Frontend Application", () => {
     fireEvent.change(searchInput, { target: { value: "Robotics" } });
     fireEvent.click(screen.getByRole("button", { name: "Search" }));
     await waitFor(() => expect(onSearchManual).toHaveBeenCalledWith("Robotics"));
+    fireEvent.click(screen.getByRole("button", { name: "All media" }));
+    expect(useAppStore.getState().mediaFilter).toBe("all");
 
     // Add both stock image and stock video to Mixed-Media Sequence
     const seqButtons = screen.getAllByTitle("Add to Mixed-Media Sequence");
@@ -1130,10 +1133,10 @@ describe("AIdeo Frontend Application", () => {
       },
     });
 
-    // Clear Video button appears in Video Editor sidebar
-    const sidebarClearBtn = screen.getByRole("button", { name: "Clear Video" });
-    expect(sidebarClearBtn).toBeInTheDocument();
-    fireEvent.click(sidebarClearBtn);
+    // Clear Video button appears in Video Editor sidebar (and Editor action bar)
+    const clearBtns = screen.getAllByRole("button", { name: "Clear Video" });
+    expect(clearBtns.length).toBeGreaterThanOrEqual(1);
+    fireEvent.click(clearBtns[0]);
     expect(screen.getByText("Clear Current Video?")).toBeInTheDocument();
     fireEvent.click(screen.getByRole("button", { name: "Delete Video" }));
 
@@ -1146,5 +1149,74 @@ describe("AIdeo Frontend Application", () => {
     const nextFile = new File(["new-video"], "second.mp4", { type: "video/mp4" });
     fireEvent.change(fileInput, { target: { files: [nextFile] } });
     await waitFor(() => expect(mockUpload).toHaveBeenCalledWith(nextFile));
+  });
+
+  it("renders Preview Compare split mode, Original/Processed tabs, and highlights clickable transcript keywords in AI B-roll", async () => {
+    const onSearchManual = vi.fn().mockResolvedValue(undefined);
+    useAppStore.getState().setSourceVideo({
+      videoId: "vid_cmp_orig",
+      objectKey: "uploads/vid_cmp_orig/original.mp4",
+      filename: "pour-over.mp4",
+      sizeBytes: 1024000,
+      contentType: "video/mp4",
+      previewUrl: "https://b2.example.com/orig.mp4",
+      metadata: { width: 1920, height: 1080, fps: 30, total_frames: 600, duration: 20 },
+      isProcessed: false,
+    });
+    useAppStore.getState().setProcessedVideo({
+      videoId: "vid_cmp_proc",
+      objectKey: "processed/job_cmp/output.mp4",
+      filename: "processed_pour-over.mp4",
+      downloadFilename: "processed_pour-over.mp4",
+      sizeBytes: 2048000,
+      contentType: "video/mp4",
+      previewUrl: "https://b2.example.com/proc.mp4",
+      metadata: { width: 1920, height: 1080, fps: 30, total_frames: 600, duration: 20 },
+      isProcessed: true,
+      sourceVideoId: "vid_cmp_orig",
+    });
+
+    renderWithRouter("/preview");
+    expect(screen.getByText("PREVIEW · FINAL CUT")).toBeInTheDocument();
+    expect(screen.getByRole("button", { name: "Compare" })).toBeInTheDocument();
+    expect(screen.getByRole("button", { name: "Processed" })).toBeInTheDocument();
+    expect(screen.getByRole("button", { name: "Original" })).toBeInTheDocument();
+    expect(screen.getByRole("slider", { name: "Comparison split position" })).toBeInTheDocument();
+
+    // Switch to AI B-roll and test clickable transcript keyword search
+    useAppStore.getState().setBrollTranscriptionState({
+      transcript: [{ start: 14, end: 24, text: "Start with beans from a small roastery." }],
+    });
+    useAppStore.getState().setKeywordsState(["roastery"]);
+
+    render(
+      <MemoryRouter initialEntries={["/broll"]}>
+        <Routes>
+          <Route element={<AppLayout />}>
+            <Route
+              path="/broll"
+              element={
+                <BrollPage
+                  handlers={{
+                    onUploadBrollVideo: vi.fn(),
+                    onTranscribe: vi.fn(),
+                    onGenerateKeywords: vi.fn(),
+                    onSearchSuggested: vi.fn(),
+                    onSearchManual,
+                    onSyncPlacements: vi.fn(),
+                    onComposeBroll: vi.fn(),
+                    onRefreshBrollVideoUrl: vi.fn(),
+                  }}
+                />
+              }
+            />
+          </Route>
+        </Routes>
+      </MemoryRouter>
+    );
+
+    const keywordBtn = screen.getByTitle('Search stock media for "roastery"');
+    fireEvent.click(keywordBtn);
+    await waitFor(() => expect(onSearchManual).toHaveBeenCalledWith("roastery"));
   });
 });

@@ -339,7 +339,7 @@ export function AppLayout() {
       </aside>
 
       {/* Mobile Header */}
-      <header className="flex items-center justify-between border-b border-[#211C18] bg-[#100E0C] px-4 py-3 lg:hidden">
+      <header className="sticky top-0 z-50 flex items-center justify-between border-b border-[#211C18] bg-[#100E0C] px-4 py-3 lg:hidden">
         <NavLink to="/" className="flex items-center gap-2">
           <span className="flex h-6 w-6 items-center justify-center rounded-md bg-[#FF8847] text-[#140E0A]">
             <Play className="ml-0.5 h-3 w-3 fill-current" />
@@ -362,7 +362,7 @@ export function AppLayout() {
       {/* Mobile Collapsible Navigation Drawer */}
       {mobileOpen && (
         <div
-          className="fixed inset-0 z-50 bg-black/75 lg:hidden"
+          className="fixed inset-x-0 bottom-0 top-[57px] z-40 bg-black/75 lg:hidden"
           onClick={() => setMobileOpen(false)}
         >
           <div

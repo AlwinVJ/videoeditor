@@ -379,10 +379,10 @@ export function BrollPage({ handlers }: { handlers?: BrollActionHandlers }) {
                     key={opt.value}
                     type="button"
                     onClick={() => setMediaFilter(opt.value)}
-                    className={`rounded-full border px-3 py-1 text-xs font-medium transition-colors ${
+                    className={`rounded-full border px-3 py-1 text-xs transition-colors ${
                       mediaFilter === opt.value
-                        ? "border-[#F2EEE8] bg-[#F2EEE8] text-[#140E0A]"
-                        : "border-[#29231F] bg-[#141210] text-[#A49B91] hover:text-[#F2EEE8]"
+                        ? "border-[#F2EEE8] bg-[#F2EEE8] font-semibold text-black"
+                        : "border-[#29231F] bg-[#141210] font-medium text-[#A49B91] hover:text-[#F2EEE8]"
                     }`}
                   >
                     {opt.label}
