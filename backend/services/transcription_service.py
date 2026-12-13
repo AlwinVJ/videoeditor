@@ -9,8 +9,11 @@ from core.stock import (
     calculate_clip_placements,
     calculate_timeline_percentages,
     match_clip_to_transcript,
+    merge_mixed_media_results,
+    search_pixabay_images,
     search_pixabay_videos,
     search_stock_footage,
+    search_stock_images,
 )
 from core.transcription import transcribe_video
 from core.utils import get_job_dir
@@ -159,12 +162,34 @@ class TranscriptionAndBrollService:
         transcript: Optional[List[Dict[str, Any]]] = None,
         video_duration: float = 0.0,
         max_results: int = 12,
+        media_type: str = "video",
     ) -> List[Dict[str, Any]]:
-        clips = search_stock_footage(
-            keywords=keywords,
-            api_key=self.settings.PIXABAY_API_KEY,
-            max_results=max_results,
-        )
+        normalized_type = (media_type or "video").strip().lower()
+        if normalized_type == "image":
+            clips = search_stock_images(
+                keywords=keywords,
+                api_key=self.settings.PIXABAY_API_KEY,
+                max_results=max_results,
+            )
+        elif normalized_type == "all":
+            half = max(3, (max_results + 1) // 2)
+            videos = search_stock_footage(
+                keywords=keywords,
+                api_key=self.settings.PIXABAY_API_KEY,
+                max_results=half,
+            )
+            images = search_stock_images(
+                keywords=keywords,
+                api_key=self.settings.PIXABAY_API_KEY,
+                max_results=half,
+            )
+            clips = merge_mixed_media_results(videos, images, max_results=max_results)
+        else:
+            clips = search_stock_footage(
+                keywords=keywords,
+                api_key=self.settings.PIXABAY_API_KEY,
+                max_results=max_results,
+            )
         return self._attach_placement_preview(
             clips, transcript, video_duration, source_type="suggested"
         )
@@ -175,12 +200,39 @@ class TranscriptionAndBrollService:
         transcript: Optional[List[Dict[str, Any]]] = None,
         video_duration: float = 0.0,
         per_page: int = 8,
+        page: int = 1,
+        media_type: str = "video",
     ) -> List[Dict[str, Any]]:
-        clips = search_pixabay_videos(
-            query=query,
-            api_key=self.settings.PIXABAY_API_KEY,
-            per_page=per_page,
-        )
+        normalized_type = (media_type or "video").strip().lower()
+        if normalized_type == "image":
+            clips = search_pixabay_images(
+                query=query,
+                api_key=self.settings.PIXABAY_API_KEY,
+                per_page=per_page,
+                page=page,
+            )
+        elif normalized_type == "all":
+            half = max(3, (per_page + 1) // 2)
+            videos = search_pixabay_videos(
+                query=query,
+                api_key=self.settings.PIXABAY_API_KEY,
+                per_page=half,
+                page=page,
+            )
+            images = search_pixabay_images(
+                query=query,
+                api_key=self.settings.PIXABAY_API_KEY,
+                per_page=half,
+                page=page,
+            )
+            clips = merge_mixed_media_results(videos, images, max_results=per_page)
+        else:
+            clips = search_pixabay_videos(
+                query=query,
+                api_key=self.settings.PIXABAY_API_KEY,
+                per_page=per_page,
+                page=page,
+            )
         return self._attach_placement_preview(
             clips, transcript, video_duration, source_type="manual"
         )

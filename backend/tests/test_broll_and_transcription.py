@@ -117,3 +117,96 @@ def test_transcription_keywords_stock_and_compose_pipeline(test_context):
     assert comp_status["output_video_id"] is not None
     assert f"processed/{comp_job_id}/output.mp4" in objects
     assert not (settings.TEMP_DIR / "jobs" / comp_job_id).exists()
+
+
+def test_stock_image_and_mixed_media_search(test_context):
+    import json
+    from core.stock import search_pixabay_images
+
+    client = test_context["client"]
+
+    fake_pixabay_image_payload = {
+        "hits": [
+            {
+                "id": 9001,
+                "tags": "ai, robotics, lab",
+                "imageWidth": 1920,
+                "imageHeight": 1080,
+                "previewURL": "https://cdn.pixabay.com/photo/thumb_9001.jpg",
+                "webformatURL": "https://cdn.pixabay.com/photo/web_9001.jpg",
+                "largeImageURL": "https://cdn.pixabay.com/photo/large_9001.jpg",
+                "pageURL": "https://pixabay.com/photos/ai-robotics-9001/",
+                "user": "ai_creator",
+            },
+            {
+                "id": 9002,
+                "tags": "portrait robot",
+                "imageWidth": 800,
+                "imageHeight": 1200,
+                "previewURL": "https://cdn.pixabay.com/photo/thumb_9002.jpg",
+                "webformatURL": "https://cdn.pixabay.com/photo/web_9002.jpg",
+                "largeImageURL": "https://cdn.pixabay.com/photo/large_9002.jpg",
+                "pageURL": "https://pixabay.com/photos/robot-9002/",
+                "user": "robo_art",
+            },
+        ]
+    }
+
+    class _FakeHttpResp:
+        def __init__(self, payload: dict):
+            self._data = json.dumps(payload).encode("utf-8")
+
+        def read(self):
+            return self._data
+
+        def __enter__(self):
+            return self
+
+        def __exit__(self, *_args):
+            return False
+
+    with patch("core.stock.urllib.request.urlopen", return_value=_FakeHttpResp(fake_pixabay_image_payload)):
+        imgs = search_pixabay_images("Artificial Intelligence", api_key="test_pixabay_key", per_page=6)
+    assert len(imgs) == 2
+    assert imgs[0]["media_type"] == "image"
+    assert imgs[0]["orientation"] == "landscape"
+    assert imgs[0]["attribution"] == "Pixabay • ai_creator"
+    assert imgs[1]["orientation"] == "portrait"
+
+    mock_video = {
+        "id": 701,
+        "media_type": "video",
+        "tags": "coding",
+        "duration": 6,
+        "duration_formatted": "00:06",
+        "width": 1280,
+        "height": 720,
+        "resolution": "1280×720",
+        "orientation": "landscape",
+        "thumbnail_url": "https://cdn.pixabay.com/v701.jpg",
+        "preview_url": "https://cdn.pixabay.com/v701.mp4",
+        "download_url": "https://cdn.pixabay.com/v701_hd.mp4",
+        "page_url": "https://pixabay.com/videos/701/",
+        "user": "vid_creator",
+        "provider": "pixabay",
+        "attribution": "Pixabay • vid_creator",
+        "keyword": "Robotics",
+    }
+
+    with (
+        patch("services.transcription_service.search_pixabay_videos", return_value=[mock_video]),
+        patch("services.transcription_service.search_pixabay_images", return_value=imgs),
+        patch("services.transcription_service.search_stock_images", return_value=imgs),
+    ):
+        resp_all = client.get("/api/broll/search", params={"query": "Robotics", "media_type": "all", "per_page": 6})
+        assert resp_all.status_code == 200
+        clips_all = resp_all.json()["clips"]
+        assert any(c["media_type"] == "video" for c in clips_all)
+        assert any(c["media_type"] == "image" for c in clips_all)
+
+        resp_img = client.post(
+            "/api/broll/stock/suggested",
+            json={"keywords": ["Robotics"], "media_type": "image", "max_results": 6},
+        )
+        assert resp_img.status_code == 200
+        assert all(c["media_type"] == "image" for c in resp_img.json()["clips"])

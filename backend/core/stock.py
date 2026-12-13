@@ -4,11 +4,12 @@ import socket
 import urllib.error
 import urllib.parse
 import urllib.request
-from typing import Any, Dict, List, Optional, Tuple
+from typing import Any, Callable, Dict, List, Optional, Tuple
 
 from core.config import get_pixabay_api_key
 
 PIXABAY_VIDEO_API_URL = "https://pixabay.com/api/videos/"
+PIXABAY_IMAGE_API_URL = "https://pixabay.com/api/"
 DEFAULT_REQUEST_TIMEOUT = 12
 
 SEGMENT_COLORS = [
@@ -339,67 +340,33 @@ def calculate_clip_placements(
     return results
 
 
-def search_pixabay_videos(
-    query: str,
-    api_key: Optional[str] = None,
-    per_page: int = 6,
-    page: int = 1,
+def _classify_orientation(width: int | float, height: int | float) -> str:
+    w = float(width or 0)
+    h = float(height or 0)
+    if w <= 0 or h <= 0:
+        return "landscape"
+    ratio = w / h
+    if ratio > 1.08:
+        return "landscape"
+    if ratio < 0.92:
+        return "portrait"
+    return "square"
+
+
+def _pixabay_get_json(
+    url: str,
     timeout: int = DEFAULT_REQUEST_TIMEOUT,
-) -> List[Dict[str, Any]]:
-    """
-    Search the Pixabay Video API for a single keyword query.
-
-    Args:
-        query: The visual search term (e.g. 'modern office', 'city skyline').
-        api_key: Optional Pixabay API key. If omitted, retrieved from core.config.
-        per_page: Number of results to return per page (Pixabay minimum: 3, maximum: 200).
-        page: Page number for pagination (default: 1).
-        timeout: Request timeout in seconds.
-
-    Returns:
-        List of standardized clip dictionaries.
-
-    Raises:
-        ValueError: If query is empty or API key missing.
-        PermissionError: If Pixabay authentication fails.
-        ConnectionError: If network connection fails.
-        TimeoutError: If the request times out.
-        RuntimeError: If rate limit exceeded or Pixabay returns an error.
-    """
-    cleaned_query = str(query or "").strip()
-    if not cleaned_query:
-        return []
-
-    resolved_key = api_key or get_pixabay_api_key()
-    if not resolved_key:
-        raise ValueError(
-            "Pixabay API key not found. Please ensure 'PIXABAY_API_KEY' is configured in your environment variables."
-        )
-
-    # Pixabay API constraints: q <= 100 characters, per_page between 3 and 200
-    safe_query = cleaned_query[:100]
-    safe_per_page = max(3, min(200, int(per_page)))
-    safe_page = max(1, int(page))
-
-    params = {
-        "key": resolved_key,
-        "q": safe_query,
-        "per_page": safe_per_page,
-        "page": safe_page,
-        "safesearch": "true",
-        "video_type": "all",
-    }
-    encoded_url = f"{PIXABAY_VIDEO_API_URL}?{urllib.parse.urlencode(params)}"
-
+    error_context: str = "Stock media search failed",
+) -> Dict[str, Any]:
+    """Execute a Pixabay REST GET request with unified auth, rate-limit, and timeout handling."""
     req = urllib.request.Request(
-        encoded_url,
+        url,
         headers={"User-Agent": "Mozilla/5.0 (AIdeo/1.0)"},
     )
-
     try:
         with urllib.request.urlopen(req, timeout=timeout) as response:
             payload = response.read().decode("utf-8")
-            data = json.loads(payload)
+            return json.loads(payload)
     except urllib.error.HTTPError as e:
         error_body = ""
         try:
@@ -407,16 +374,17 @@ def search_pixabay_videos(
         except Exception:
             pass
 
-        if e.code == 400 and ("invalid or missing" in error_body.lower() or "api key" in error_body.lower()):
+        if e.code == 400 and (
+            "invalid or missing" in error_body.lower() or "api key" in error_body.lower()
+        ):
             raise PermissionError(
                 "Pixabay authentication failed. Please check that your PIXABAY_API_KEY environment variable is valid."
             ) from e
-        elif e.code == 429:
+        if e.code == 429:
             raise RuntimeError(
                 "Pixabay API rate limit exceeded. Please wait a moment before trying again."
             ) from e
-        else:
-            raise RuntimeError(f"Pixabay API error ({e.code}): {e.reason}") from e
+        raise RuntimeError(f"Pixabay API error ({e.code}): {e.reason}") from e
     except urllib.error.URLError as e:
         if isinstance(e.reason, socket.timeout):
             raise TimeoutError("Pixabay API request timed out. Please try again.") from e
@@ -428,7 +396,54 @@ def search_pixabay_videos(
     except json.JSONDecodeError as e:
         raise RuntimeError(f"Failed to parse Pixabay API response: {str(e)}") from e
     except Exception as e:
-        raise RuntimeError(f"Stock footage search failed: {str(e)}") from e
+        raise RuntimeError(f"{error_context}: {str(e)}") from e
+
+
+def _resolve_pixabay_query_and_key(
+    query: str,
+    api_key: Optional[str],
+    per_page: int,
+    page: int,
+) -> Optional[Tuple[str, str, int, int]]:
+    cleaned_query = str(query or "").strip()
+    if not cleaned_query:
+        return None
+    resolved_key = api_key or get_pixabay_api_key()
+    if not resolved_key:
+        raise ValueError(
+            "Pixabay API key not found. Please ensure 'PIXABAY_API_KEY' is configured in your environment variables."
+        )
+    safe_query = cleaned_query[:100]
+    safe_per_page = max(3, min(200, int(per_page)))
+    safe_page = max(1, int(page))
+    return safe_query, resolved_key, safe_per_page, safe_page
+
+
+def search_pixabay_videos(
+    query: str,
+    api_key: Optional[str] = None,
+    per_page: int = 6,
+    page: int = 1,
+    timeout: int = DEFAULT_REQUEST_TIMEOUT,
+) -> List[Dict[str, Any]]:
+    """
+    Search the Pixabay Video API for a single keyword query.
+    """
+    resolved = _resolve_pixabay_query_and_key(query, api_key, per_page, page)
+    if resolved is None:
+        return []
+    safe_query, resolved_key, safe_per_page, safe_page = resolved
+
+    params = {
+        "key": resolved_key,
+        "q": safe_query,
+        "per_page": safe_per_page,
+        "page": safe_page,
+        "safesearch": "true",
+        "video_type": "all",
+    }
+    encoded_url = f"{PIXABAY_VIDEO_API_URL}?{urllib.parse.urlencode(params)}"
+    data = _pixabay_get_json(encoded_url, timeout=timeout, error_context="Stock footage search failed")
 
     hits = data.get("hits", [])
     results: List[Dict[str, Any]] = []
@@ -465,60 +480,116 @@ def search_pixabay_videos(
             or ""
         )
 
-        width = best_stream.get("width", 0)
-        height = best_stream.get("height", 0)
+        width = int(best_stream.get("width", 0) or 0)
+        height = int(best_stream.get("height", 0) or 0)
         duration_sec = hit.get("duration", 0)
+        creator = str(hit.get("user", "") or "").strip()
 
         results.append(
             {
                 "id": hit.get("id"),
+                "media_type": "video",
                 "tags": hit.get("tags", ""),
                 "duration": duration_sec,
                 "duration_formatted": format_duration(duration_sec),
                 "width": width,
                 "height": height,
                 "resolution": f"{width}×{height}" if width and height else "HD",
+                "orientation": _classify_orientation(width, height),
                 "thumbnail_url": thumbnail_url,
                 "preview_url": preview_stream.get("url", ""),
                 "download_url": best_stream.get("url", ""),
                 "page_url": hit.get("pageURL", ""),
-                "user": hit.get("user", ""),
-                "keyword": cleaned_query,
+                "user": creator,
+                "provider": "pixabay",
+                "attribution": f"Pixabay • {creator}" if creator else "Pixabay",
+                "keyword": safe_query,
             }
         )
 
     return results
 
 
-def search_stock_footage(
+def search_pixabay_images(
+    query: str,
+    api_key: Optional[str] = None,
+    per_page: int = 8,
+    page: int = 1,
+    image_type: str = "photo",
+    timeout: int = DEFAULT_REQUEST_TIMEOUT,
+) -> List[Dict[str, Any]]:
+    """
+    Search the Pixabay Image API for a single keyword query.
+    Returns standardized stock image metadata compatible with B-roll and mixed-media timelines.
+    """
+    resolved = _resolve_pixabay_query_and_key(query, api_key, per_page, page)
+    if resolved is None:
+        return []
+    safe_query, resolved_key, safe_per_page, safe_page = resolved
+
+    params = {
+        "key": resolved_key,
+        "q": safe_query,
+        "per_page": safe_per_page,
+        "page": safe_page,
+        "safesearch": "true",
+        "image_type": image_type or "photo",
+    }
+    encoded_url = f"{PIXABAY_IMAGE_API_URL}?{urllib.parse.urlencode(params)}"
+    data = _pixabay_get_json(encoded_url, timeout=timeout, error_context="Stock image search failed")
+
+    hits = data.get("hits", [])
+    results: List[Dict[str, Any]] = []
+
+    for hit in hits:
+        if not isinstance(hit, dict):
+            continue
+
+        width = int(hit.get("imageWidth") or hit.get("webformatWidth") or 0)
+        height = int(hit.get("imageHeight") or hit.get("webformatHeight") or 0)
+        thumb = str(hit.get("previewURL") or hit.get("webformatURL") or "")
+        preview = str(hit.get("webformatURL") or hit.get("largeImageURL") or thumb)
+        download = str(hit.get("largeImageURL") or hit.get("webformatURL") or preview)
+        if not download:
+            continue
+
+        creator = str(hit.get("user", "") or "").strip()
+        results.append(
+            {
+                "id": hit.get("id"),
+                "media_type": "image",
+                "tags": hit.get("tags", ""),
+                "duration": 4.0,
+                "duration_formatted": "Image",
+                "width": width,
+                "height": height,
+                "resolution": f"{width}×{height}" if width and height else "HD Image",
+                "orientation": _classify_orientation(width, height),
+                "thumbnail_url": thumb,
+                "preview_url": preview,
+                "download_url": download,
+                "page_url": hit.get("pageURL", ""),
+                "user": creator,
+                "provider": "pixabay",
+                "attribution": f"Pixabay • {creator}" if creator else "Pixabay",
+                "keyword": safe_query,
+            }
+        )
+
+    return results
+
+
+def _aggregate_keyword_searches(
     keywords: List[str],
+    search_fn: Callable[[str, Optional[str], int], List[Dict[str, Any]]],
     api_key: Optional[str] = None,
     max_results: int = 12,
 ) -> List[Dict[str, Any]]:
-    """
-    Search stock footage across multiple AI-generated keywords, aggregating and deduplicating results.
-
-    Args:
-        keywords: List of visual keyword strings from Card 2.
-        api_key: Optional Pixabay API key override.
-        max_results: Target maximum number of unique video clips to return.
-
-    Returns:
-        List of unique, deduplicated clip dictionaries.
-
-    Raises:
-        ValueError: If no valid keywords are provided.
-        PermissionError: If API key is invalid.
-        ConnectionError: If network request fails.
-        TimeoutError: If request times out.
-        RuntimeError: If rate limit or other API failure occurs.
-    """
     if not keywords or not isinstance(keywords, list):
         raise ValueError(
-            "Please generate AI keywords in Step 2 before searching for stock footage."
+            "Please generate AI keywords in Step 2 before searching for stock media."
         )
 
-    # Filter and clean keywords, preserving order
     clean_terms = []
     seen_terms = set()
     for kw in keywords:
@@ -529,31 +600,81 @@ def search_stock_footage(
 
     if not clean_terms:
         raise ValueError(
-            "Please generate AI keywords in Step 2 before searching for stock footage."
+            "Please generate AI keywords in Step 2 before searching for stock media."
         )
 
-    # Take up to top 4 keywords to balance variety, latency, and API rate limits
     terms_to_search = clean_terms[:4]
     per_keyword_count = max(3, min(8, (max_results // len(terms_to_search)) + 1))
 
     aggregated_results: List[Dict[str, Any]] = []
-    seen_ids = set()
+    seen_keys = set()
 
     for term in terms_to_search:
-        clips = search_pixabay_videos(
-            query=term,
-            api_key=api_key,
-            per_page=per_keyword_count,
-        )
-        for clip in clips:
-            clip_id = clip.get("id")
-            if clip_id and clip_id not in seen_ids:
-                seen_ids.add(clip_id)
-                aggregated_results.append(clip)
+        items = search_fn(term, api_key, per_keyword_count)
+        for item in items:
+            item_id = item.get("id")
+            media_kind = item.get("media_type", "video")
+            dedup_key = (media_kind, item_id)
+            if item_id and dedup_key not in seen_keys:
+                seen_keys.add(dedup_key)
+                aggregated_results.append(item)
                 if len(aggregated_results) >= max_results:
                     break
-
         if len(aggregated_results) >= max_results:
             break
 
     return aggregated_results
+
+
+def search_stock_footage(
+    keywords: List[str],
+    api_key: Optional[str] = None,
+    max_results: int = 12,
+) -> List[Dict[str, Any]]:
+    """
+    Search stock video footage across multiple AI-generated keywords, aggregating and deduplicating results.
+    """
+    return _aggregate_keyword_searches(
+        keywords=keywords,
+        search_fn=lambda q, k, n: search_pixabay_videos(query=q, api_key=k, per_page=n),
+        api_key=api_key,
+        max_results=max_results,
+    )
+
+
+def search_stock_images(
+    keywords: List[str],
+    api_key: Optional[str] = None,
+    max_results: int = 12,
+) -> List[Dict[str, Any]]:
+    """
+    Search stock images across multiple AI-generated keywords, aggregating and deduplicating results.
+    """
+    return _aggregate_keyword_searches(
+        keywords=keywords,
+        search_fn=lambda q, k, n: search_pixabay_images(query=q, api_key=k, per_page=n),
+        api_key=api_key,
+        max_results=max_results,
+    )
+
+
+def merge_mixed_media_results(
+    videos: List[Dict[str, Any]],
+    images: List[Dict[str, Any]],
+    max_results: Optional[int] = None,
+) -> List[Dict[str, Any]]:
+    """Interleave stock videos and stock images without duplicates by (media_type, id)."""
+    merged: List[Dict[str, Any]] = []
+    seen = set()
+    max_len = max(len(videos), len(images))
+    for idx in range(max_len):
+        for bucket in (videos, images):
+            if idx < len(bucket):
+                item = bucket[idx]
+                key = (item.get("media_type", "video"), item.get("id"))
+                if key not in seen:
+                    seen.add(key)
+                    merged.append(item)
+                    if max_results and len(merged) >= max_results:
+                        return merged
+    return merged

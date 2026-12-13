@@ -1,4 +1,4 @@
-from fastapi import APIRouter, Depends, HTTPException, status
+from fastapi import APIRouter, Depends, HTTPException, Query, status
 
 from api.dependencies import get_broll_service, get_processing_service
 from schemas.broll import (
@@ -9,6 +9,7 @@ from schemas.broll import (
     KeywordsRequest,
     KeywordsResponse,
     ManualStockRequest,
+    MediaTypeFilter,
     StockSearchResponse,
     SuggestedStockRequest,
     TranscribeRequest,
@@ -77,64 +78,92 @@ def generate_keywords(
         raise HTTPException(status_code=status.HTTP_502_BAD_GATEWAY, detail=str(exc)) from exc
 
 
+def _run_stock_search(search_fn) -> StockSearchResponse:
+    try:
+        clips = search_fn()
+        return StockSearchResponse(clips=clips, total=len(clips))
+    except ValueError as exc:
+        raise HTTPException(status_code=status.HTTP_400_BAD_REQUEST, detail=str(exc)) from exc
+    except PermissionError as exc:
+        raise HTTPException(status_code=status.HTTP_401_UNAUTHORIZED, detail=str(exc)) from exc
+    except TimeoutError as exc:
+        raise HTTPException(status_code=status.HTTP_504_GATEWAY_TIMEOUT, detail=str(exc)) from exc
+    except ConnectionError as exc:
+        raise HTTPException(status_code=status.HTTP_503_SERVICE_UNAVAILABLE, detail=str(exc)) from exc
+    except RuntimeError as exc:
+        raise HTTPException(status_code=status.HTTP_502_BAD_GATEWAY, detail=str(exc)) from exc
+
+
 @router.post(
     "/stock/suggested",
     response_model=StockSearchResponse,
-    summary="Search stock footage from Pixabay using AI-generated keywords",
+    summary="Search stock footage or images from Pixabay using AI-generated keywords",
 )
 def search_suggested_stock(
     payload: SuggestedStockRequest,
     broll_service: TranscriptionAndBrollService = Depends(get_broll_service),
 ) -> StockSearchResponse:
-    try:
-        transcript_dicts = [s.model_dump() for s in payload.transcript] if payload.transcript else None
-        clips = broll_service.search_suggested_stock(
+    transcript_dicts = [s.model_dump() for s in payload.transcript] if payload.transcript else None
+    return _run_stock_search(
+        lambda: broll_service.search_suggested_stock(
             keywords=payload.keywords,
             transcript=transcript_dicts,
             video_duration=payload.video_duration,
             max_results=payload.max_results,
+            media_type=payload.media_type,
         )
-        return StockSearchResponse(clips=clips, total=len(clips))
-    except ValueError as exc:
-        raise HTTPException(status_code=status.HTTP_400_BAD_REQUEST, detail=str(exc)) from exc
-    except PermissionError as exc:
-        raise HTTPException(status_code=status.HTTP_401_UNAUTHORIZED, detail=str(exc)) from exc
-    except TimeoutError as exc:
-        raise HTTPException(status_code=status.HTTP_504_GATEWAY_TIMEOUT, detail=str(exc)) from exc
-    except ConnectionError as exc:
-        raise HTTPException(status_code=status.HTTP_503_SERVICE_UNAVAILABLE, detail=str(exc)) from exc
-    except RuntimeError as exc:
-        raise HTTPException(status_code=status.HTTP_502_BAD_GATEWAY, detail=str(exc)) from exc
+    )
 
 
 @router.post(
     "/stock/manual",
     response_model=StockSearchResponse,
-    summary="Search stock footage from Pixabay using manual query terms",
+    summary="Search stock footage or images from Pixabay using manual query terms",
 )
 def search_manual_stock(
     payload: ManualStockRequest,
     broll_service: TranscriptionAndBrollService = Depends(get_broll_service),
 ) -> StockSearchResponse:
-    try:
-        transcript_dicts = [s.model_dump() for s in payload.transcript] if payload.transcript else None
-        clips = broll_service.search_manual_stock(
+    transcript_dicts = [s.model_dump() for s in payload.transcript] if payload.transcript else None
+    return _run_stock_search(
+        lambda: broll_service.search_manual_stock(
             query=payload.query,
             transcript=transcript_dicts,
             video_duration=payload.video_duration,
             per_page=payload.per_page,
+            page=payload.page,
+            media_type=payload.media_type,
         )
-        return StockSearchResponse(clips=clips, total=len(clips))
-    except ValueError as exc:
-        raise HTTPException(status_code=status.HTTP_400_BAD_REQUEST, detail=str(exc)) from exc
-    except PermissionError as exc:
-        raise HTTPException(status_code=status.HTTP_401_UNAUTHORIZED, detail=str(exc)) from exc
-    except TimeoutError as exc:
-        raise HTTPException(status_code=status.HTTP_504_GATEWAY_TIMEOUT, detail=str(exc)) from exc
-    except ConnectionError as exc:
-        raise HTTPException(status_code=status.HTTP_503_SERVICE_UNAVAILABLE, detail=str(exc)) from exc
-    except RuntimeError as exc:
-        raise HTTPException(status_code=status.HTTP_502_BAD_GATEWAY, detail=str(exc)) from exc
+    )
+
+
+@router.get(
+    "/search",
+    response_model=StockSearchResponse,
+    summary="Search Pixabay stock images, videos, or both",
+)
+def search_stock_media(
+    query: str = Query(..., min_length=1, max_length=100),
+    media_type: MediaTypeFilter = Query(default="all"),
+    page: int = Query(default=1, ge=1, le=50),
+    per_page: int = Query(default=8, ge=3, le=24),
+    video_duration: float = Query(default=0.0, ge=0.0),
+    broll_service: TranscriptionAndBrollService = Depends(get_broll_service),
+) -> StockSearchResponse:
+    def _exec():
+        cleaned = query.strip()
+        if not cleaned:
+            raise ValueError("Search query cannot be empty.")
+        return broll_service.search_manual_stock(
+            query=cleaned,
+            transcript=None,
+            video_duration=video_duration,
+            per_page=per_page,
+            page=page,
+            media_type=media_type,
+        )
+
+    return _run_stock_search(_exec)
 
 
 @router.post(
