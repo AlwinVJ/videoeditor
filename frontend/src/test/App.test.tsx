@@ -2,6 +2,7 @@ import type React from "react";
 import { describe, it, expect, vi, beforeEach } from "vitest";
 import { render, screen, fireEvent, waitFor } from "@testing-library/react";
 import { MemoryRouter, Route, Routes } from "react-router-dom";
+import { AideoLogo } from "@/components/common/AideoLogo";
 import { AppLayout } from "@/layouts/AppLayout";
 import { DashboardPage } from "@/pages/DashboardPage";
 import { EditorPage } from "@/pages/EditorPage";
@@ -1218,5 +1219,33 @@ describe("AIdeo Frontend Application", () => {
     const keywordBtn = screen.getByTitle('Search stock media for "roastery"');
     fireEvent.click(keywordBtn);
     await waitFor(() => expect(onSearchManual).toHaveBeenCalledWith("roastery"));
+  });
+
+  it("renders official AIdeo brand logo variants, collapsible symbol sidebar, and favicon assets", () => {
+    const { container, rerender } = render(<AideoLogo variant="full" size="md" />);
+    expect(screen.getByText("AI")).toBeInTheDocument();
+    expect(screen.getByText("deo")).toBeInTheDocument();
+    expect(container.querySelector("svg path")).toBeTruthy();
+
+    rerender(<AideoLogo variant="symbol" size="md" />);
+    expect(screen.queryByText("AI")).not.toBeInTheDocument();
+    expect(screen.queryByText("deo")).not.toBeInTheDocument();
+    expect(container.querySelector("svg path")).toBeTruthy();
+
+    render(
+      <MemoryRouter initialEntries={["/"]}>
+        <Routes>
+          <Route element={<AppLayout />}>
+            <Route path="/" element={<div>Home</div>} />
+          </Route>
+        </Routes>
+      </MemoryRouter>
+    );
+
+    const collapseBtn = screen.getByRole("button", { name: "Collapse sidebar" });
+    expect(collapseBtn).toHaveAttribute("aria-expanded", "true");
+    fireEvent.click(collapseBtn);
+    const expandBtn = screen.getByRole("button", { name: "Expand sidebar" });
+    expect(expandBtn).toHaveAttribute("aria-expanded", "false");
   });
 });

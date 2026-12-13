@@ -1,0 +1,6 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 245 64" fill="none">
+  <g transform="translate(4, 5) scale(0.56)">
+    <path d="M 6.00 16.14 A 7.00 7.00 0 0 1 16.51 10.08 L 70.79 41.51 A 7.50 7.50 0 0 1 70.79 54.49 L 16.51 85.92 A 7.00 7.00 0 0 1 6.00 79.86 L 6.00 54.85 L 31.15 54.85 A 6.85 6.85 0 0 0 31.15 41.15 L 6.00 41.15 Z" fill="#F08A4B" />
+  </g>
+  <text x="64" y="46" font-family="'Instrument Serif', Georgia, 'Times New Roman', serif" font-style="italic" font-size="44" letter-spacing="-0.5"><tspan fill="#F08A4B">AI</tspan><tspan fill="#F2EEE8">deo</tspan></text>
+</svg>
