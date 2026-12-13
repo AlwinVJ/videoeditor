@@ -215,11 +215,12 @@ export function useEditorWorkflow(): EditorActionHandlers {
   }, [pollProcessingJob]);
 
   const onRetryProcessUpload = useCallback(async () => {
-    const { processingJobId, processingStatus, processingUploadRetryable } =
+    const { processingJobId, processingStatus, processingUploadRetryable, videoDeleting } =
       useAppStore.getState();
     if (
       !processingJobId ||
       !processingUploadRetryable ||
+      videoDeleting ||
       processingStatus === "queued" ||
       processingStatus === "processing"
     ) {
@@ -379,7 +380,8 @@ export function useBrollWorkflow(): BrollActionHandlers {
 
   const onTranscribe = useCallback(async () => {
     const activeVideo = getActiveVideo();
-    const setTr = useAppStore.getState().setBrollTranscriptionState;
+    const { setBrollTranscriptionState: setTr, videoDeleting } = useAppStore.getState();
+    if (videoDeleting) return;
     if (!activeVideo) {
       setTr({
         brollTranscriptionError:
@@ -584,6 +586,7 @@ export function useBrollWorkflow(): BrollActionHandlers {
             previewUrl: detail.preview_url,
             metadata: detail.metadata,
             isProcessed: true,
+            sourceVideoId: detail.source_video_id,
             effectApplied: detail.effect_applied,
           });
           navigate("/preview");
@@ -599,10 +602,10 @@ export function useBrollWorkflow(): BrollActionHandlers {
 
   const onComposeBroll = useCallback(async () => {
     const activeVideo = getActiveVideo();
-    const { placements, brollComposeStatus, setBrollComposeState } =
+    const { placements, brollComposeStatus, videoDeleting, setBrollComposeState } =
       useAppStore.getState();
 
-    if (!activeVideo || placements.length === 0) return;
+    if (!activeVideo || placements.length === 0 || videoDeleting) return;
     if (brollComposeStatus === "queued" || brollComposeStatus === "processing") return;
 
     const invalid = placements.some((p) => p.start >= p.end);
@@ -662,11 +665,12 @@ export function useBrollWorkflow(): BrollActionHandlers {
       introConfig,
       outroConfig,
       brollComposeStatus,
+      videoDeleting,
       setBrollComposeState,
       setTimelineSegments,
     } = useAppStore.getState();
 
-    if (!activeVideo) return;
+    if (!activeVideo || videoDeleting) return;
     if (brollComposeStatus === "queued" || brollComposeStatus === "processing") return;
 
     if (introConfig.enabled && !introConfig.title.trim()) {
@@ -870,8 +874,8 @@ export function useClearVideoWorkspace() {
   const clearInFlightRef = useRef(false);
 
   const clearVideoWorkspace = useCallback(async () => {
-    if (clearInFlightRef.current) return;
     const state = useAppStore.getState();
+    if (clearInFlightRef.current || state.videoDeleting) return;
     const hasActiveJob =
       state.uploadProgress !== null ||
       state.processingStatus === "queued" ||
@@ -906,7 +910,7 @@ export function useClearVideoWorkspace() {
 
     try {
       if (targetVideoId) {
-        await deleteStoredVideo(targetVideoId, state.backgroundImage?.objectKey ?? null);
+        await deleteStoredVideo(targetVideoId, state.backgroundImage?.videoId ?? null);
       }
       const next = useAppStore.getState();
       next.resetVideoWorkspace();
