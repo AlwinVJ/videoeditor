@@ -884,30 +884,55 @@ class B2StorageService:
         Note: On versioned B2 buckets, a plain delete_object() creates a hide marker rather
         than removing historical versions. When purge_all_versions=True, we also purge
         all versions/delete-markers matching the exact key if permissions allow.
+        Returns True if deleted, False if already missing in storage.
         """
         validated_key = self.validate_object_key(object_key)
         try:
             if purge_all_versions and hasattr(self.client, "list_object_versions"):
                 try:
-                    versions_resp = self.client.list_object_versions(
-                        Bucket=self.bucket_name,
-                        Prefix=validated_key,
-                    )
-                    to_delete = []
-                    for ver in versions_resp.get("Versions", []):
-                        if ver.get("Key") == validated_key and ver.get("VersionId"):
-                            to_delete.append({"Key": validated_key, "VersionId": ver["VersionId"]})
-                    for dm in versions_resp.get("DeleteMarkers", []):
-                        if dm.get("Key") == validated_key and dm.get("VersionId"):
-                            to_delete.append({"Key": validated_key, "VersionId": dm["VersionId"]})
+                    to_delete: List[Dict[str, str]] = []
+                    list_kwargs: Dict[str, Any] = {
+                        "Bucket": self.bucket_name,
+                        "Prefix": validated_key,
+                    }
+                    while True:
+                        versions_resp = self.client.list_object_versions(**list_kwargs)
+                        for ver in versions_resp.get("Versions", []):
+                            if ver.get("Key") == validated_key and ver.get("VersionId"):
+                                to_delete.append({"Key": validated_key, "VersionId": ver["VersionId"]})
+                        for dm in versions_resp.get("DeleteMarkers", []):
+                            if dm.get("Key") == validated_key and dm.get("VersionId"):
+                                to_delete.append({"Key": validated_key, "VersionId": dm["VersionId"]})
+
+                        if not versions_resp.get("IsTruncated"):
+                            break
+                        next_key = versions_resp.get("NextKeyMarker")
+                        next_ver = versions_resp.get("NextVersionIdMarker")
+                        if not next_key or not str(next_key).startswith(validated_key):
+                            break
+                        list_kwargs["KeyMarker"] = next_key
+                        if next_ver:
+                            list_kwargs["VersionIdMarker"] = next_ver
 
                     if to_delete:
-                        self.client.delete_objects(
-                            Bucket=self.bucket_name,
-                            Delete={"Objects": to_delete, "Quiet": True},
-                        )
+                        for i in range(0, len(to_delete), 1000):
+                            batch = to_delete[i : i + 1000]
+                            del_resp = self.client.delete_objects(
+                                Bucket=self.bucket_name,
+                                Delete={"Objects": batch, "Quiet": True},
+                            )
+                            errors = del_resp.get("Errors") or [] if isinstance(del_resp, dict) else []
+                            if errors:
+                                first_err = errors[0]
+                                raise RuntimeError(
+                                    f"Failed to purge version '{first_err.get('VersionId', '-')}' "
+                                    f"for key '{validated_key}': {first_err.get('Message') or first_err.get('Code')}"
+                                )
                         return True
                 except ClientError as ver_exc:
+                    code = str(ver_exc.response.get("Error", {}).get("Code", ""))
+                    if code in {"404", "NoSuchKey", "NotFound"}:
+                        return False
                     logger.warning(
                         "Versioned purge fallback to delete_object for key=%s: %s",
                         validated_key,
@@ -916,9 +941,54 @@ class B2StorageService:
 
             self.client.delete_object(Bucket=self.bucket_name, Key=validated_key)
             return True
-        except (BotoCoreError, ClientError) as exc:
+        except ClientError as exc:
+            code = str(exc.response.get("Error", {}).get("Code", ""))
+            if code in {"404", "NoSuchKey", "NotFound"}:
+                logger.info("Object already absent during B2 delete key=%s", validated_key)
+                return False
             logger.error("delete_object failed for key=%s: %s", validated_key, exc)
-            raise RuntimeError("Failed to delete object from cloud storage.") from exc
+            raise RuntimeError(f"Failed to delete object '{validated_key}' from cloud storage.") from exc
+        except BotoCoreError as exc:
+            logger.error("delete_object network failed for key=%s: %s", validated_key, exc)
+            raise RuntimeError(f"Failed to delete object '{validated_key}' from cloud storage.") from exc
+
+    def delete_objects_batch(
+        self,
+        object_keys: List[str],
+        purge_all_versions: bool = True,
+    ) -> Dict[str, Any]:
+        """
+        Safely delete a deduplicated list of validated object keys from B2.
+        Reports deleted keys, already-absent keys, and per-key failures without masking partial errors.
+        """
+        unique_keys: List[str] = []
+        seen: set[str] = set()
+        for raw_key in object_keys:
+            if not raw_key or raw_key in seen:
+                continue
+            seen.add(raw_key)
+            unique_keys.append(raw_key)
+
+        deleted_keys: List[str] = []
+        not_found_keys: List[str] = []
+        failed: List[Dict[str, str]] = []
+
+        for key in unique_keys:
+            try:
+                existed = self.delete_object(key, purge_all_versions=purge_all_versions)
+                if existed:
+                    deleted_keys.append(key)
+                else:
+                    not_found_keys.append(key)
+            except Exception as exc:
+                logger.error("Batch workspace deletion failed for key=%s: %s", key, exc)
+                failed.append({"object_key": key, "error": str(exc)})
+
+        return {
+            "deleted_keys": deleted_keys,
+            "not_found_keys": not_found_keys,
+            "failed": failed,
+        }
 
     def create_multipart_upload(
         self,

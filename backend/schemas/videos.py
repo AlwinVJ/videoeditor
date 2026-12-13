@@ -1,4 +1,4 @@
-from typing import Optional
+from typing import List, Optional
 from pydantic import BaseModel, Field
 from schemas.uploads import VideoMetadataSummary
 
@@ -30,4 +30,10 @@ class DownloadUrlResponse(BaseModel):
 class DeleteVideoResponse(BaseModel):
     video_id: str
     deleted: bool
+    already_deleted: bool = False
+    deleted_keys: List[str] = Field(default_factory=list)
+    not_found_keys: List[str] = Field(default_factory=list)
+    failed_keys: List[str] = Field(default_factory=list)
+    deleted_video_ids: List[str] = Field(default_factory=list)
+    cleaned_job_count: int = 0
     message: str

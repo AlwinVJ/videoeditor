@@ -5,7 +5,7 @@ import logging
 from pathlib import Path
 import shutil
 from threading import Lock, Semaphore
-from typing import Any, Callable, Dict, List, Optional
+from typing import Any, Callable, Dict, Iterable, List, Optional, Set
 import uuid
 
 import cv2
@@ -18,6 +18,14 @@ from services.storage_service import B2StorageService, StorageValidationError
 from services.video_service import VideoRecord, VideoService
 
 logger = logging.getLogger("aideo.processing")
+
+
+class ActiveProcessingJobError(RuntimeError):
+    """Raised when an overlapping active processing job already exists for a video."""
+
+
+class WorkspaceDeletionConflictError(RuntimeError):
+    """Raised when attempting to delete a video workspace while a job is actively running."""
 
 
 @dataclass
@@ -41,6 +49,8 @@ class JobRecord:
     effect_applied: Optional[str] = None
     output_prefix_type: str = "processed"
     job_dir_path: Optional[str] = None
+    background_image_key: Optional[str] = None
+    background_video_id: Optional[str] = None
     created_at: str = field(default_factory=lambda: datetime.now(timezone.utc).isoformat())
     updated_at: str = field(default_factory=lambda: datetime.now(timezone.utc).isoformat())
 
@@ -76,7 +86,15 @@ class ProcessingService:
     def settings(self) -> Settings:
         return self._explicit_settings if self._explicit_settings is not None else get_settings()
 
-    def create_job(self, job_type: str, video_id: Optional[str], message: str) -> JobRecord:
+    def create_job(
+        self,
+        job_type: str,
+        video_id: Optional[str],
+        message: str,
+        *,
+        background_image_key: Optional[str] = None,
+        background_video_id: Optional[str] = None,
+    ) -> JobRecord:
         job_id = f"job_{uuid.uuid4().hex[:14]}"
         rec = JobRecord(
             job_id=job_id,
@@ -85,6 +103,8 @@ class ProcessingService:
             progress=0,
             message=message,
             video_id=video_id,
+            background_image_key=background_image_key,
+            background_video_id=background_video_id,
         )
         with self._lock:
             self._jobs[job_id] = rec
@@ -159,6 +179,57 @@ class ProcessingService:
         if not rec:
             raise KeyError(f"Processing job '{job_id}' was not found.")
         return rec
+
+    def has_active_job_for_videos(self, video_ids: Iterable[str]) -> Optional[JobRecord]:
+        target_ids: Set[str] = {vid for vid in video_ids if vid}
+        if not target_ids:
+            return None
+        with self._lock:
+            for rec in self._jobs.values():
+                if rec.status in {JobStatus.QUEUED, JobStatus.PROCESSING} and (
+                    rec.video_id in target_ids or rec.output_video_id in target_ids
+                ):
+                    return rec
+        return None
+
+    def get_jobs_for_videos(self, video_ids: Iterable[str]) -> List[JobRecord]:
+        target_ids: Set[str] = {vid for vid in video_ids if vid}
+        if not target_ids:
+            return []
+        with self._lock:
+            return [
+                rec
+                for rec in self._jobs.values()
+                if rec.video_id in target_ids or rec.output_video_id in target_ids
+            ]
+
+    def get_referenced_background_keys(self, excluded_job_ids: Iterable[str]) -> Set[str]:
+        excluded: Set[str] = set(excluded_job_ids)
+        with self._lock:
+            return {
+                rec.background_image_key
+                for rec in self._jobs.values()
+                if rec.job_id not in excluded and rec.background_image_key
+            }
+
+    def clear_jobs_for_videos(self, video_ids: Iterable[str]) -> int:
+        active = self.has_active_job_for_videos(video_ids)
+        if active is not None:
+            raise WorkspaceDeletionConflictError(
+                f"Cannot clear video while processing job '{active.job_id}' is active."
+            )
+        matched = self.get_jobs_for_videos(video_ids)
+        dirs_to_clean: List[Path] = []
+        with self._lock:
+            for rec in matched:
+                self._jobs.pop(rec.job_id, None)
+                if rec.job_dir_path:
+                    dirs_to_clean.append(Path(rec.job_dir_path))
+                elif rec.local_output_path:
+                    dirs_to_clean.append(Path(rec.local_output_path).parent)
+        for job_dir in dirs_to_clean:
+            self.cleanup_job_dir(job_dir)
+        return len(matched)
 
     def submit_background_task(self, fn: Callable[..., None], *args: Any, **kwargs: Any) -> None:
         self._executor.submit(fn, *args, **kwargs)
@@ -415,10 +486,39 @@ class ProcessingService:
         if resolved_blur % 2 == 0:
             resolved_blur += 1
 
-        job = self.create_job(
-            job_type="video_effect",
-            video_id=source_record.video_id,
-            message="Queued for AI background processing",
+        bg_record = (
+            self.video_service.find_record_by_object_key(validated_bg_key)
+            if validated_bg_key
+            else None
+        )
+
+        with self._lock:
+            for existing in self._jobs.values():
+                if (
+                    existing.video_id == source_record.video_id
+                    and existing.job_type == "video_effect"
+                    and existing.status in {JobStatus.QUEUED, JobStatus.PROCESSING}
+                ):
+                    raise ActiveProcessingJobError(
+                        f"Processing is already in progress for video '{source_record.video_id}' (job '{existing.job_id}')."
+                    )
+            job_id = f"job_{uuid.uuid4().hex[:14]}"
+            job = JobRecord(
+                job_id=job_id,
+                job_type="video_effect",
+                status=JobStatus.QUEUED,
+                progress=0,
+                message="Queued for AI background processing",
+                video_id=source_record.video_id,
+                effect_applied=effect.value,
+                background_image_key=validated_bg_key,
+                background_video_id=bg_record.video_id if bg_record else None,
+            )
+            self._jobs[job_id] = job
+        logger.info(
+            "Processing job created job_id=%s type=video_effect video_id=%s",
+            job.job_id,
+            source_record.video_id,
         )
 
         self.submit_background_task(
@@ -452,6 +552,7 @@ class ProcessingService:
                 stage="downloading",
                 progress=3,
                 message="Retrieving source video from cloud storage...",
+                job_dir_path=str(job_dir),
             )
 
             source_ext = Path(source_record.filename).suffix or ".mp4"

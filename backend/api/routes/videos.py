@@ -1,9 +1,13 @@
-from fastapi import APIRouter, Depends, HTTPException, status
+from typing import Optional
 
-from api.dependencies import get_video_service
+from fastapi import APIRouter, Depends, HTTPException, Query, status
+from fastapi.responses import JSONResponse
+
+from api.dependencies import get_processing_service, get_video_service
 from schemas.videos import DeleteVideoResponse, DownloadUrlResponse, VideoDetailResponse
-from services.storage_service import StorageConfigurationError
-from services.video_service import VideoService
+from services.processing_service import ProcessingService, WorkspaceDeletionConflictError
+from services.storage_service import StorageConfigurationError, StorageValidationError
+from services.video_service import PartialDeletionError, VideoService
 
 router = APIRouter(prefix="/videos", tags=["Videos"])
 
@@ -47,20 +51,38 @@ def get_video_download_url(
 @router.delete(
     "/{video_id}",
     response_model=DeleteVideoResponse,
-    summary="Delete a stored video object from cloud storage",
+    summary="Delete a stored video and its associated workspace objects from cloud storage",
 )
 def delete_video(
     video_id: str,
+    background_key: Optional[str] = Query(
+        default=None,
+        description="Optional uploaded custom background image object key linked to this workspace",
+    ),
     video_service: VideoService = Depends(get_video_service),
+    processing_service: ProcessingService = Depends(get_processing_service),
 ) -> DeleteVideoResponse:
     try:
-        video_service.delete_video(video_id)
-        return DeleteVideoResponse(
-            video_id=video_id,
-            deleted=True,
-            message="Video object deleted from cloud storage.",
+        res = video_service.delete_video_workspace(
+            video_id,
+            processing_service=processing_service,
+            background_key=background_key,
         )
-    except KeyError as exc:
-        raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail=str(exc)) from exc
+        return DeleteVideoResponse(**res)
+    except WorkspaceDeletionConflictError as exc:
+        raise HTTPException(status_code=status.HTTP_409_CONFLICT, detail=str(exc)) from exc
+    except StorageValidationError as exc:
+        raise HTTPException(status_code=status.HTTP_400_BAD_REQUEST, detail=str(exc)) from exc
+    except PartialDeletionError as exc:
+        return JSONResponse(
+            status_code=status.HTTP_502_BAD_GATEWAY,
+            content={
+                "detail": str(exc),
+                "video_id": exc.video_id,
+                "deleted": False,
+                "deleted_keys": exc.deleted_keys,
+                "failed_keys": exc.failed_keys,
+            },
+        )
     except StorageConfigurationError as exc:
         raise HTTPException(status_code=status.HTTP_503_SERVICE_UNAVAILABLE, detail=str(exc)) from exc
