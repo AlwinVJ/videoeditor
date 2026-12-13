@@ -79,7 +79,7 @@ def create_app() -> FastAPI:
             for e in errors[:5]
         )
         return JSONResponse(
-            status_code=status.HTTP_422_UNPROCESSABLE_ENTITY,
+            status_code=getattr(status, "HTTP_422_UNPROCESSABLE_CONTENT", 422),
             content={
                 "detail": summary or "Validation failed.",
                 "code": "validation_error",
