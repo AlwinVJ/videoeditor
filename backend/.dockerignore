@@ -1,0 +1,38 @@
+# Environment secrets & local configs
+.env
+.env.*
+!.env.example
+
+# Python environments & caches
+.venv/
+venv/
+env/
+__pycache__/
+*.py[cod]
+*$py.class
+*.egg-info/
+.pytest_cache/
+.mypy_cache/
+.ruff_cache/
+
+# Git, OS & editor files
+.git/
+.gitignore
+.DS_Store
+Thumbs.db
+.vscode/
+.idea/
+*.log
+
+# Temporary processing workspace & local media artifacts
+temp/*
+!temp/.gitkeep
+*.mp4
+*.mov
+*.avi
+*.mp3
+*.wav
+
+# Tests (not needed in production runtime image)
+tests/
+pytest.ini
