@@ -3,27 +3,27 @@ import { cva, type VariantProps } from "class-variance-authority";
 import { cn } from "@/utils/cn";
 
 const buttonVariants = cva(
-  "inline-flex items-center justify-center gap-2 whitespace-nowrap rounded-lg text-sm font-medium transition-all duration-150 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[#6D4AFF] focus-visible:ring-offset-2 focus-visible:ring-offset-[#0B0B10] disabled:pointer-events-none disabled:opacity-45",
+  "inline-flex items-center justify-center gap-2 whitespace-nowrap rounded-full text-sm font-medium transition-colors duration-150 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[#FF8847] focus-visible:ring-offset-2 focus-visible:ring-offset-[#0B0908] disabled:pointer-events-none disabled:opacity-45",
   {
     variants: {
       variant: {
         primary:
-          "bg-[#6D4AFF] text-white hover:bg-[#5B38F0] border border-[#7C5CFC]/50 shadow-[0_2px_12px_rgba(109,74,255,0.28)]",
+          "bg-[#FF8847] text-[#140E0A] font-semibold hover:bg-[#F57632] border border-[#FF9E66]/40",
         secondary:
-          "bg-[#181A27] text-[#E5E7EB] hover:bg-[#212436] border border-[#2A2D42]",
+          "bg-[#1B1714] text-[#F2EEE8] hover:bg-[#241E1A] border border-[#29231F]",
         outline:
-          "bg-transparent text-[#D1D5DB] hover:bg-[#181A27] hover:text-white border border-[#26293D]",
-        ghost: "bg-transparent text-[#8D91A5] hover:bg-[#181A27] hover:text-white",
+          "bg-transparent text-[#E5DFD7] hover:bg-[#1B1714] hover:text-[#F2EEE8] border border-[#29231F]",
+        ghost: "bg-transparent text-[#A49B91] hover:bg-[#181411] hover:text-[#F2EEE8]",
         danger:
-          "bg-red-500/15 text-red-400 hover:bg-red-500/25 border border-red-500/30",
+          "bg-red-500/10 text-red-300 hover:bg-red-500/20 border border-red-500/30",
         emerald:
-          "bg-[#10B981] text-[#0B0B10] font-semibold hover:bg-[#059669] border border-[#10B981]",
+          "bg-[#34D399] text-[#0B0908] font-semibold hover:bg-[#10B981] border border-[#34D399]",
       },
       size: {
-        sm: "h-8 px-3 text-xs",
-        md: "h-10 px-4 text-sm",
-        lg: "h-11 px-5 text-sm",
-        icon: "h-9 w-9 p-0",
+        sm: "h-8 px-3.5 text-xs",
+        md: "h-10 px-5 text-sm",
+        lg: "h-11 px-6 text-sm",
+        icon: "h-8 w-8 p-0",
       },
     },
     defaultVariants: {

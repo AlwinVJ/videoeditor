@@ -14,10 +14,10 @@ export function StatusBanner({
   className?: string;
 }) {
   const styles = {
-    success: "border-[#10b981]/40 bg-[#10b981]/10 text-[#34d399]",
-    processing: "border-[#7c5cfc]/40 bg-[#7c5cfc]/10 text-[#c4b5fd]",
-    error: "border-red-500/40 bg-red-500/10 text-red-400",
-    info: "border-[#282d44] bg-[#10121c] text-[#9ca3af]",
+    success: "border-[#34D399]/35 bg-[#34D399]/10 text-[#6EE7B7]",
+    processing: "border-[#FF8847]/40 bg-[#FF8847]/10 text-[#FFA875]",
+    error: "border-red-500/40 bg-red-500/10 text-red-300",
+    info: "border-[#29231F] bg-[#141210] text-[#A49B91]",
   }[variant];
 
   const Icon =
@@ -32,7 +32,7 @@ export function StatusBanner({
   return (
     <div
       className={cn(
-        "flex items-start gap-3 rounded-xl border px-3.5 py-2.5 text-sm",
+        "flex items-start gap-3 rounded-xl border px-4 py-3 text-sm",
         styles,
         className
       )}
@@ -41,8 +41,10 @@ export function StatusBanner({
         className={cn("mt-0.5 h-4 w-4 shrink-0", variant === "processing" && "animate-spin")}
       />
       <div className="min-w-0 flex-1">
-        <div className="font-semibold text-white">{title}</div>
-        {description && <div className="mt-0.5 text-xs text-[#9ca3af] break-words">{description}</div>}
+        <div className="font-medium text-[#F2EEE8]">{title}</div>
+        {description && (
+          <div className="mt-0.5 break-words text-xs text-[#A49B91]">{description}</div>
+        )}
       </div>
     </div>
   );
@@ -55,7 +57,7 @@ export function Input({
   return (
     <input
       className={cn(
-        "h-10 w-full rounded-lg border border-[#282d44] bg-[#10121c] px-3 text-sm text-white placeholder-[#6b7280] focus:border-[#7c5cfc] focus:outline-none focus:ring-1 focus:ring-[#7c5cfc] disabled:opacity-50",
+        "h-10 w-full rounded-lg border border-[#29231F] bg-[#141210] px-3 text-sm text-[#F2EEE8] placeholder-[#6E665E] focus:border-[#FF8847] focus:outline-none focus:ring-1 focus:ring-[#FF8847] disabled:opacity-50",
         className
       )}
       {...props}

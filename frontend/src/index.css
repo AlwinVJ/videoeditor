@@ -5,13 +5,10 @@
 @layer base {
   html,
   body {
-    background-color: #0b0b10;
-    color: #f1f2f6;
+    background-color: #0b0908;
+    color: #f2eee8;
+    font-family: "Plus Jakarta Sans", Inter, -apple-system, BlinkMacSystemFont, "Segoe UI", sans-serif;
     font-feature-settings: "cv02", "cv03", "cv04", "cv11";
-  }
-
-  html.studio-light body {
-    background-color: #131520;
   }
 
   ::-webkit-scrollbar {
@@ -20,15 +17,19 @@
   }
 
   ::-webkit-scrollbar-track {
-    background: #0e0f17;
+    background: #100e0c;
   }
 
   ::-webkit-scrollbar-thumb {
-    background: #282b42;
+    background: #29231f;
     border-radius: 9999px;
   }
 
   ::-webkit-scrollbar-thumb:hover {
-    background: #3d4266;
+    background: #3d342e;
   }
+}
+
+.font-editorial {
+  font-family: "Instrument Serif", Georgia, "Times New Roman", serif;
 }

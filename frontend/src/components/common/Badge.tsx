@@ -3,26 +3,27 @@ import { cn } from "@/utils/cn";
 
 export function Badge({
   children,
-  variant = "violet",
+  variant = "neutral",
   className,
 }: {
   children: React.ReactNode;
-  variant?: "violet" | "cyan" | "emerald" | "amber" | "danger" | "neutral";
+  variant?: "coral" | "violet" | "cyan" | "emerald" | "amber" | "danger" | "neutral";
   className?: string;
 }) {
   const styles = {
-    violet: "bg-[#8b5cf6]/15 text-[#c4b5fd] border-[#8b5cf6]/40",
-    cyan: "bg-[#06b6d4]/15 text-[#67e8f9] border-[#06b6d4]/40",
-    emerald: "bg-[#10b981]/15 text-[#34d399] border-[#10b981]/40",
-    amber: "bg-[#f59e0b]/15 text-[#fde68a] border-[#f59e0b]/40",
-    danger: "bg-red-500/15 text-red-400 border-red-500/40",
-    neutral: "bg-[#1a1d2d] text-[#8b90a7] border-[#282d44]",
+    coral: "bg-[#FF8847]/15 text-[#FFA875] border-[#FF8847]/40",
+    violet: "bg-[#FF8847]/15 text-[#FFA875] border-[#FF8847]/40",
+    cyan: "bg-[#38BDF8]/15 text-[#7DD3FC] border-[#38BDF8]/40",
+    emerald: "bg-[#34D399]/15 text-[#6EE7B7] border-[#34D399]/40",
+    amber: "bg-[#F59E0B]/15 text-[#FDE68A] border-[#F59E0B]/40",
+    danger: "bg-red-500/15 text-red-300 border-red-500/40",
+    neutral: "bg-[#1A1613] text-[#A49B91] border-[#29231F]",
   }[variant];
 
   return (
     <span
       className={cn(
-        "inline-flex shrink-0 items-center gap-1 whitespace-nowrap rounded border px-2 py-0.5 text-[11px] font-semibold tracking-wide",
+        "inline-flex shrink-0 items-center gap-1 whitespace-nowrap rounded-md border px-2 py-0.5 font-mono text-[10px] font-medium uppercase tracking-wider",
         styles,
         className
       )}
@@ -47,12 +48,12 @@ export function ProgressBar({
       aria-valuemin={0}
       aria-valuemax={100}
       className={cn(
-        "h-2 w-full overflow-hidden rounded-full border border-[#23273e] bg-[#10121c]",
+        "h-1.5 w-full overflow-hidden rounded-full border border-[#29231F] bg-[#1A1613]",
         className
       )}
     >
       <div
-        className="h-full rounded-full bg-[#7c5cfc] transition-all duration-300"
+        className="h-full rounded-full bg-[#FF8847] transition-all duration-300"
         style={{ width: `${clamped}%` }}
       />
     </div>

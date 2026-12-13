@@ -5,13 +5,11 @@ import {
   Clapperboard,
   Film,
   Home,
+  Layers,
   Menu,
-  Moon,
   Play,
   PlaySquare,
   Settings,
-  Sparkles,
-  Sun,
   Trash2,
   X,
 } from "lucide-react";
@@ -27,20 +25,19 @@ import {
 } from "@/services/healthService";
 import { useAppStore } from "@/store/useAppStore";
 import { cn } from "@/utils/cn";
+import { formatDuration } from "@/utils/format";
 
 const NAV_ITEMS = [
   { to: "/", label: "Dashboard", icon: Home },
   { to: "/editor", label: "Video Editor", icon: Clapperboard },
-  { to: "/broll", label: "AI B-roll", icon: Film },
+  { to: "/broll", label: "AI B-roll", icon: Layers },
   { to: "/preview", label: "Preview", icon: PlaySquare },
-  { to: "/settings", label: "Settings", icon: Settings },
 ];
 
 export function AppLayout() {
   const [mobileOpen, setMobileOpen] = useState(false);
   const [clearConfirmOpen, setClearConfirmOpen] = useState(false);
   const [healthLoading, setHealthLoading] = useState(true);
-  const [contrastMode, setContrastMode] = useState<"obsidian" | "slate">("obsidian");
   const location = useLocation();
   const { clearVideoWorkspace } = useClearVideoWorkspace();
   const {
@@ -97,10 +94,6 @@ export function AppLayout() {
     window.addEventListener("keydown", onKeyDown);
     return () => window.removeEventListener("keydown", onKeyDown);
   }, [mobileOpen]);
-
-  useEffect(() => {
-    document.documentElement.classList.toggle("studio-light", contrastMode === "slate");
-  }, [contrastMode]);
 
   const checkHealth = useCallback(async () => {
     setHealthLoading(true);
@@ -163,34 +156,45 @@ export function AppLayout() {
     brollComposeStatus === "queued";
 
   const activeWorkspaceVideo =
-    sourceVideo ?? processedVideo ?? brollOutputVideo ?? brollTargetVideo;
+    brollOutputVideo ?? processedVideo ?? sourceVideo ?? brollTargetVideo;
+  const displaySourceVideo = sourceVideo ?? brollTargetVideo ?? processedVideo ?? brollOutputVideo;
   const hasWorkspaceVideo = Boolean(activeWorkspaceVideo);
   const canClearWorkspace =
     hasWorkspaceVideo && !isAnyProcessing && uploadProgress === null && !videoDeleting;
+
+  const workspaceStatusText = isAnyProcessing
+    ? `PROCESSING ${processingProgress}%`
+    : processedVideo || brollOutputVideo
+      ? "READY"
+      : uploadProgress !== null
+        ? `UPLOADING ${uploadProgress}%`
+        : "OPEN";
+
+  const workspaceDuration = activeWorkspaceVideo?.metadata?.duration;
 
   const handleConfirmClearWorkspace = async () => {
     try {
       await clearVideoWorkspace();
       setClearConfirmOpen(false);
     } catch {
-      // Error surfaced via store videoDeleteError inside ConfirmDialog
+      // Failure surfaced inside ConfirmDialog via videoDeleteError
     }
   };
 
   const sidebarContent = (
     <div className="flex h-full flex-col justify-between px-4 py-5">
-      <div className="space-y-6">
-        {/* Brand Lockup matching reference image */}
-        <div className="flex items-center gap-2.5 px-1.5">
-          <div className="flex h-8 w-8 shrink-0 items-center justify-center rounded-lg bg-gradient-to-br from-[#7C5CFC] to-[#5B38F0] text-white shadow-[0_3px_12px_rgba(109,74,255,0.4)]">
-            <Play className="h-3.5 w-3.5 fill-current" />
-          </div>
-          <div className="min-w-0">
-            <div className="text-lg font-bold tracking-tight text-white">AIdeo</div>
-          </div>
-        </div>
+      <div className="space-y-7">
+        {/* Editorial Studio Brand Lockup matching references */}
+        <NavLink to="/" className="flex items-center gap-2.5 px-2">
+          <span className="flex h-6 w-6 shrink-0 items-center justify-center rounded-md bg-[#FF8847] text-[#140E0A]">
+            <Play className="ml-0.5 h-3 w-3 fill-current" />
+          </span>
+          <span className="font-editorial text-2xl tracking-tight text-[#F2EEE8]">
+            <span className="text-[#FF8847]">AI</span>deo
+          </span>
+        </NavLink>
 
-        {/* Navigation Links matching reference */}
+        {/* Primary Navigation Links */}
         <nav aria-label="Primary navigation" className="space-y-1">
           {NAV_ITEMS.map((item) => {
             const Icon = item.icon;
@@ -201,10 +205,10 @@ export function AppLayout() {
                 end={item.to === "/"}
                 className={({ isActive }) =>
                   cn(
-                    "flex items-center gap-3 rounded-lg px-3 py-2.5 text-sm font-medium transition-all",
+                    "group flex items-center gap-3 rounded-lg border px-3 py-2.5 text-sm font-medium transition-colors",
                     isActive
-                      ? "bg-gradient-to-r from-[#6D4AFF] to-[#5B38F0] text-white shadow-[0_4px_14px_rgba(109,74,255,0.3)]"
-                      : "text-[#8D91A5] hover:bg-[#181A27] hover:text-[#E5E7EB]"
+                      ? "border-[#29231F] bg-[#1B1714] text-[#F2EEE8]"
+                      : "border-transparent text-[#A49B91] hover:bg-[#161310] hover:text-[#F2EEE8]"
                   )
                 }
               >
@@ -212,8 +216,8 @@ export function AppLayout() {
                   <>
                     <Icon
                       className={cn(
-                        "h-4 w-4 shrink-0",
-                        isActive ? "text-white" : "text-[#7A7F99]"
+                        "h-4 w-4 shrink-0 transition-colors",
+                        isActive ? "text-[#FF8847]" : "text-[#7D756C] group-hover:text-[#A49B91]"
                       )}
                     />
                     <span className="truncate">{item.label}</span>
@@ -223,19 +227,51 @@ export function AppLayout() {
             );
           })}
         </nav>
+      </div>
 
-        {hasWorkspaceVideo && (
-          <div className="border-t border-[#1E202E] pt-4 space-y-2">
-            <div className="px-1.5 text-[10px] font-semibold uppercase tracking-wider text-[#6B7088]">
-              Workspace Media
+      {/* Bottom Workspace Indicator + Settings/Engine Status */}
+      <div className="space-y-3 border-t border-[#211C18] pt-4">
+        {hasWorkspaceVideo && activeWorkspaceVideo && (
+          <div className="space-y-2.5">
+            <div className="flex items-center gap-2.5 px-1">
+              <div className="relative h-8 w-11 shrink-0 overflow-hidden rounded border border-[#29231F] bg-[#181411]">
+                {displaySourceVideo?.previewUrl ? (
+                  <video
+                    src={displaySourceVideo.previewUrl}
+                    muted
+                    playsInline
+                    preload="metadata"
+                    className="h-full w-full object-cover opacity-85"
+                  />
+                ) : (
+                  <div className="flex h-full w-full items-center justify-center text-[#7D756C]">
+                    <Film className="h-3.5 w-3.5" />
+                  </div>
+                )}
+              </div>
+              <div className="min-w-0 flex-1">
+                <div
+                  className="truncate text-xs font-medium text-[#F2EEE8]"
+                  title={activeWorkspaceVideo.filename}
+                >
+                  {activeWorkspaceVideo.filename.replace(/\.[^.]+$/, "")}
+                </div>
+                <div className="font-mono text-[10px] uppercase tracking-wider text-[#8C8277]">
+                  {workspaceStatusText}
+                  {typeof workspaceDuration === "number" && workspaceDuration > 0
+                    ? ` · ${formatDuration(workspaceDuration)}`
+                    : ""}
+                </div>
+              </div>
             </div>
+
             <Button
               variant="danger"
               size="sm"
-              className="w-full"
+              className="w-full rounded-lg"
               disabled={!canClearWorkspace}
               aria-label="Clear Video"
-              title={activeWorkspaceVideo?.filename}
+              title={activeWorkspaceVideo.filename}
               onClick={() => {
                 setMobileOpen(false);
                 setVideoDeletingState({ videoDeleteError: null });
@@ -247,83 +283,48 @@ export function AppLayout() {
             </Button>
           </div>
         )}
-      </div>
 
-      {/* Bottom Studio Card + Status + Contrast Toggle */}
-      <div className="space-y-3">
-        <div className="rounded-xl border border-[#2A254B] bg-gradient-to-b from-[#1A1633] to-[#131320] px-3.5 py-4 text-center">
-          <div className="mx-auto mb-2 flex h-7 w-7 items-center justify-center rounded-lg bg-[#6D4AFF]/20 text-[#9B82FF]">
-            <Sparkles className="h-3.5 w-3.5" />
-          </div>
-          <div className="text-xs font-semibold text-white">Edit Smarter</div>
-          <div className="text-[11px] text-[#8D91A5]">Create Better</div>
-          <div className="mt-2.5 flex items-center justify-center gap-1.5 border-t border-[#262344] pt-2 text-[10px]">
+        <div className="flex items-center justify-between gap-2 px-1 pt-1">
+          <NavLink
+            to="/settings"
+            className={({ isActive }) =>
+              cn(
+                "flex min-w-0 items-center gap-2 rounded-md px-1.5 py-1 text-xs transition-colors",
+                isActive ? "text-[#F2EEE8]" : "text-[#8C8277] hover:text-[#F2EEE8]"
+              )
+            }
+          >
+            <Settings className="h-3.5 w-3.5 shrink-0" />
+            <span>Settings</span>
+          </NavLink>
+
+          <button
+            type="button"
+            onClick={checkHealth}
+            title={backendHealthError || "Refresh backend connection status"}
+            className="inline-flex items-center gap-1.5 rounded-md px-1.5 py-1 text-[11px] text-[#8C8277] transition-colors hover:text-[#F2EEE8]"
+          >
             <span
               className={cn(
                 "h-1.5 w-1.5 rounded-full",
                 isAnyProcessing
-                  ? "animate-pulse bg-[#7C5CFC]"
+                  ? "animate-pulse bg-[#FF8847]"
                   : healthLoading
                     ? "bg-amber-400"
                     : backendHealth?.services
-                      ? "bg-[#10B981]"
+                      ? "bg-[#34D399]"
                       : "bg-red-400"
               )}
             />
-            <span className="text-[#9EA3B8]">
+            <span>
               {isAnyProcessing
-                ? `Processing (${processingProgress}%)`
+                ? `${processingProgress}%`
                 : healthLoading
                   ? "Connecting..."
                   : backendHealth?.services
                     ? "Engine Ready"
                     : "Backend Offline"}
             </span>
-          </div>
-        </div>
-
-        {/* Bottom Surface Contrast Switcher matching reference pill */}
-        <div className="flex items-center justify-between px-1">
-          <div
-            role="group"
-            aria-label="Studio surface contrast"
-            className="inline-flex items-center rounded-lg border border-[#222436] bg-[#161722] p-0.5"
-          >
-            <button
-              type="button"
-              aria-label="Slate studio contrast"
-              onClick={() => setContrastMode("slate")}
-              className={cn(
-                "rounded-md p-1.5 transition-colors",
-                contrastMode === "slate"
-                  ? "bg-[#23263B] text-white"
-                  : "text-[#6B7088] hover:text-[#D1D5DB]"
-              )}
-            >
-              <Sun className="h-3.5 w-3.5" />
-            </button>
-            <button
-              type="button"
-              aria-label="Obsidian studio contrast"
-              onClick={() => setContrastMode("obsidian")}
-              className={cn(
-                "rounded-md p-1.5 transition-colors",
-                contrastMode === "obsidian"
-                  ? "bg-[#23263B] text-white"
-                  : "text-[#6B7088] hover:text-[#D1D5DB]"
-              )}
-            >
-              <Moon className="h-3.5 w-3.5" />
-            </button>
-          </div>
-
-          <button
-            type="button"
-            onClick={checkHealth}
-            className="text-[11px] text-[#7A7F99] transition-colors hover:text-[#D1D5DB]"
-            title={backendHealthError || "Refresh backend status"}
-          >
-            {backendHealthError ? "Retry API" : "API v2"}
           </button>
         </div>
       </div>
@@ -331,39 +332,41 @@ export function AppLayout() {
   );
 
   return (
-    <div className="min-h-screen bg-[#0B0B10] text-[#F1F2F6] lg:flex">
-      {/* Desktop Sidebar */}
-      <aside className="hidden w-60 shrink-0 border-r border-[#1E202E] bg-[#11121A] lg:sticky lg:top-0 lg:block lg:h-screen">
+    <div className="min-h-screen bg-[#0B0908] text-[#F2EEE8] lg:flex">
+      {/* Persistent Left Sidebar (Desktop) */}
+      <aside className="hidden w-60 shrink-0 border-r border-[#211C18] bg-[#100E0C] lg:sticky lg:top-0 lg:block lg:h-screen">
         {sidebarContent}
       </aside>
 
       {/* Mobile Header */}
-      <header className="flex items-center justify-between border-b border-[#1E202E] bg-[#11121A] px-4 py-3 lg:hidden">
-        <div className="flex items-center gap-2.5">
-          <div className="flex h-7 w-7 items-center justify-center rounded-lg bg-gradient-to-br from-[#7C5CFC] to-[#5B38F0] text-white">
-            <Play className="h-3.5 w-3.5 fill-current" />
-          </div>
-          <span className="text-base font-bold text-white">AIdeo</span>
-        </div>
+      <header className="flex items-center justify-between border-b border-[#211C18] bg-[#100E0C] px-4 py-3 lg:hidden">
+        <NavLink to="/" className="flex items-center gap-2">
+          <span className="flex h-6 w-6 items-center justify-center rounded-md bg-[#FF8847] text-[#140E0A]">
+            <Play className="ml-0.5 h-3 w-3 fill-current" />
+          </span>
+          <span className="font-editorial text-xl tracking-tight text-[#F2EEE8]">
+            <span className="text-[#FF8847]">AI</span>deo
+          </span>
+        </NavLink>
         <button
           type="button"
           aria-label="Toggle navigation menu"
           aria-expanded={mobileOpen}
           onClick={() => setMobileOpen((v) => !v)}
-          className="rounded-lg border border-[#26293D] bg-[#161722] p-2 text-[#D1D5DB]"
+          className="rounded-lg border border-[#29231F] bg-[#161310] p-2 text-[#F2EEE8]"
         >
           {mobileOpen ? <X className="h-5 w-5" /> : <Menu className="h-5 w-5" />}
         </button>
       </header>
 
-      {/* Mobile Drawer */}
+      {/* Mobile Collapsible Navigation Drawer */}
       {mobileOpen && (
         <div
           className="fixed inset-0 z-50 bg-black/75 lg:hidden"
           onClick={() => setMobileOpen(false)}
         >
           <div
-            className="h-full w-64 border-r border-[#1E202E] bg-[#11121A]"
+            className="h-full w-64 border-r border-[#211C18] bg-[#100E0C]"
             onClick={(e) => e.stopPropagation()}
           >
             {sidebarContent}
@@ -373,23 +376,8 @@ export function AppLayout() {
 
       {/* Main Content Stage */}
       <div className="flex min-w-0 flex-1 flex-col">
-        {/* Top utility bar with studio badge */}
-        <div className="hidden items-center justify-end px-8 pt-5 lg:flex">
-          <NavLink
-            to="/settings"
-            title={
-              backendHealth?.services
-                ? "AIdeo Engine Ready — View Settings"
-                : backendHealthError || "View Settings & Connection"
-            }
-            className="flex h-8 w-8 items-center justify-center rounded-full bg-[#5B38F0] text-xs font-bold text-white shadow-[0_2px_10px_rgba(91,56,240,0.4)] transition-transform hover:scale-105"
-          >
-            A
-          </NavLink>
-        </div>
-
-        <main className="min-w-0 flex-1 px-4 py-5 sm:px-8 lg:px-10 lg:pb-10 lg:pt-3">
-          <div className="mx-auto max-w-6xl space-y-4">
+        <main className="min-w-0 flex-1 px-5 py-6 sm:px-8 lg:px-10 lg:py-8">
+          <div className="mx-auto max-w-[1280px] space-y-5">
             {workspaceNotice && (
               <div className="relative">
                 <StatusBanner variant="success" title={workspaceNotice} />
@@ -397,7 +385,7 @@ export function AppLayout() {
                   type="button"
                   aria-label="Dismiss notification"
                   onClick={clearWorkspaceNotice}
-                  className="absolute right-3 top-2.5 rounded p-1 text-[#9EA3B8] hover:text-white"
+                  className="absolute right-3 top-3 rounded p-1 text-[#A49B91] hover:text-[#F2EEE8]"
                 >
                   <X className="h-3.5 w-3.5" />
                 </button>
