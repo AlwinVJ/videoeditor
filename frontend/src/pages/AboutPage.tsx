@@ -3,7 +3,15 @@ import { ArrowRight, ArrowUpRight } from "lucide-react";
 import { AideoSymbol } from "@/components/common/AideoLogo";
 import { Button } from "@/components/common/Button";
 
-const CAPABILITIES = [
+interface CapabilityItem {
+  number: string;
+  title: string;
+  description: string;
+  to: string;
+  cta: string;
+}
+
+const CAPABILITIES: readonly CapabilityItem[] = [
   {
     number: "01",
     title: "Background Editing",
@@ -36,7 +44,29 @@ const CAPABILITIES = [
     to: "/preview",
     cta: "Open Preview",
   },
-] as const;
+];
+
+function CapabilityCard({ item }: { item: CapabilityItem }) {
+  return (
+    <Link
+      to={item.to}
+      className="group flex h-full flex-col justify-between gap-6 border-b border-[#241F1B] p-6 transition-colors last:border-b-0 hover:bg-[#12100E]/60 sm:p-8 md:border-b-0 md:odd:border-r md:odd:border-[#241F1B] md:[&:nth-child(-n+2)]:border-b md:[&:nth-child(-n+2)]:border-[#241F1B]"
+    >
+      <div className="space-y-3">
+        <div className="flex items-center justify-between gap-4">
+          <span className="font-mono text-xs text-[#FF8847]">{item.number}</span>
+          <ArrowUpRight className="h-4 w-4 shrink-0 text-[#7D756C] transition-transform group-hover:-translate-y-0.5 group-hover:translate-x-0.5 group-hover:text-[#FF8847]" />
+        </div>
+        <h2 className="font-editorial text-3xl text-[#F2EEE8]">{item.title}</h2>
+        <p className="text-sm leading-relaxed text-[#A49B91]">{item.description}</p>
+      </div>
+
+      <span className="font-mono text-[11px] uppercase tracking-wider text-[#8C8277] transition-colors group-hover:text-[#F2EEE8]">
+        {item.cta}
+      </span>
+    </Link>
+  );
+}
 
 const WORKFLOW_STEPS = [
   {
@@ -98,28 +128,9 @@ export function AboutPage() {
           <span className="font-mono text-xs text-[#6E665E]">4 CORE CAPABILITIES</span>
         </div>
 
-        <div className="grid divide-y divide-[#241F1B] border-y border-[#241F1B] md:grid-cols-2 md:divide-x md:divide-y-0">
-          {CAPABILITIES.map((item, idx) => (
-            <Link
-              key={item.number}
-              to={item.to}
-              className={`group flex flex-col justify-between gap-6 py-7 transition-colors hover:bg-[#12100E]/60 ${
-                idx % 2 === 0 ? "md:pr-8" : "md:pl-8"
-              } ${idx >= 2 ? "md:border-t md:border-[#241F1B]" : ""}`}
-            >
-              <div className="space-y-3">
-                <div className="flex items-center justify-between">
-                  <span className="font-mono text-xs text-[#FF8847]">{item.number}</span>
-                  <ArrowUpRight className="h-4 w-4 text-[#7D756C] transition-transform group-hover:-translate-y-0.5 group-hover:translate-x-0.5 group-hover:text-[#FF8847]" />
-                </div>
-                <h2 className="font-editorial text-3xl text-[#F2EEE8]">{item.title}</h2>
-                <p className="text-sm leading-relaxed text-[#A49B91]">{item.description}</p>
-              </div>
-
-              <span className="font-mono text-[11px] uppercase tracking-wider text-[#8C8277] transition-colors group-hover:text-[#F2EEE8]">
-                {item.cta}
-              </span>
-            </Link>
+        <div className="grid grid-cols-1 border-y border-[#241F1B] md:grid-cols-2">
+          {CAPABILITIES.map((item) => (
+            <CapabilityCard key={item.number} item={item} />
           ))}
         </div>
       </section>
