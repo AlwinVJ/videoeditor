@@ -8,6 +8,7 @@ import {
   startVideoProcessing,
 } from "@/services/processingService";
 import {
+  deleteStoredVideo,
   getVideoDetail,
   getVideoDownloadUrl,
   triggerFileDownload,
@@ -137,6 +138,7 @@ export function useEditorWorkflow(): EditorActionHandlers {
           previewUrl: detail.preview_url,
           metadata: detail.metadata,
           isProcessed: true,
+          sourceVideoId: detail.source_video_id,
           effectApplied: detail.effect_applied,
         });
         break;
@@ -148,10 +150,24 @@ export function useEditorWorkflow(): EditorActionHandlers {
   }, []);
 
   const onProcessVideo = useCallback(async () => {
-    const { sourceVideo, effect, blurLevel, backgroundImage, processingStatus } =
-      useAppStore.getState();
+    const {
+      sourceVideo,
+      effect,
+      blurLevel,
+      backgroundImage,
+      uploadProgress,
+      processingStatus,
+      videoDeleting,
+    } = useAppStore.getState();
 
-    if (!sourceVideo || processingStatus === "queued" || processingStatus === "processing") {
+    if (
+      !sourceVideo ||
+      uploadProgress !== null ||
+      videoDeleting ||
+      processingStatus === "queued" ||
+      processingStatus === "processing" ||
+      processingStatus === "completed"
+    ) {
       return;
     }
 
@@ -163,6 +179,7 @@ export function useEditorWorkflow(): EditorActionHandlers {
       processingMessage: "Starting processing job...",
       processingError: null,
       processingUploadRetryable: false,
+      settingsChangedSinceProcess: false,
     });
 
     try {
@@ -847,4 +864,69 @@ export function usePreviewWorkflow(): PreviewActionHandlers {
     onDownloadVideo,
     onRefreshPreviewUrls,
   };
+}
+
+export function useClearVideoWorkspace() {
+  const clearInFlightRef = useRef(false);
+
+  const clearVideoWorkspace = useCallback(async () => {
+    if (clearInFlightRef.current) return;
+    const state = useAppStore.getState();
+    const hasActiveJob =
+      state.uploadProgress !== null ||
+      state.processingStatus === "queued" ||
+      state.processingStatus === "processing" ||
+      state.brollTranscriptionStatus === "queued" ||
+      state.brollTranscriptionStatus === "processing" ||
+      state.brollComposeStatus === "queued" ||
+      state.brollComposeStatus === "processing";
+
+    if (hasActiveJob) {
+      const msg = "Wait for or cancel the active upload or processing job before clearing this video.";
+      state.setVideoDeletingState({ videoDeleteError: msg });
+      throw new Error(msg);
+    }
+
+    const targetVideoId =
+      state.sourceVideo?.videoId ??
+      state.processedVideo?.sourceVideoId ??
+      state.processedVideo?.videoId ??
+      state.brollTargetVideo?.sourceVideoId ??
+      state.brollTargetVideo?.videoId ??
+      state.brollOutputVideo?.sourceVideoId ??
+      state.brollOutputVideo?.videoId ??
+      null;
+
+    clearInFlightRef.current = true;
+    state.setVideoDeletingState({
+      videoDeleting: true,
+      videoDeleteError: null,
+      workspaceNotice: null,
+    });
+
+    try {
+      if (targetVideoId) {
+        await deleteStoredVideo(targetVideoId, state.backgroundImage?.objectKey ?? null);
+      }
+      const next = useAppStore.getState();
+      next.resetVideoWorkspace();
+      next.setVideoDeletingState({
+        videoDeleting: false,
+        videoDeleteError: null,
+        workspaceNotice: "Video and associated files deleted successfully.",
+      });
+    } catch (err) {
+      const message =
+        err instanceof Error ? err.message : "Failed to delete video files from cloud storage.";
+      useAppStore.getState().setVideoDeletingState({
+        videoDeleting: false,
+        videoDeleteError: message,
+      });
+      throw new Error(message);
+    } finally {
+      clearInFlightRef.current = false;
+    }
+  }, []);
+
+  return { clearVideoWorkspace };
 }

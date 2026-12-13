@@ -1,5 +1,5 @@
 import { apiClient, extractApiErrorMessage } from "@/services/apiClient";
-import type { DownloadUrlResponse, VideoDetailResponse } from "@/types/api";
+import type { DeleteVideoResponse, DownloadUrlResponse, VideoDetailResponse } from "@/types/api";
 
 export async function getVideoDetail(videoId: string): Promise<VideoDetailResponse> {
   try {
@@ -21,9 +21,15 @@ export async function getVideoDownloadUrl(videoId: string): Promise<DownloadUrlR
   }
 }
 
-export async function deleteStoredVideo(videoId: string): Promise<void> {
+export async function deleteStoredVideo(
+  videoId: string,
+  backgroundKey?: string | null
+): Promise<DeleteVideoResponse> {
   try {
-    await apiClient.delete(`/api/videos/${videoId}`);
+    const { data } = await apiClient.delete<DeleteVideoResponse>(`/api/videos/${videoId}`, {
+      params: backgroundKey ? { background_key: backgroundKey } : undefined,
+    });
+    return data;
   } catch (err) {
     throw new Error(extractApiErrorMessage(err, "Failed to delete stored video."));
   }

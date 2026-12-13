@@ -24,6 +24,7 @@ export interface VideoAsset {
   previewUrl: string | null;
   metadata: VideoMetadata | null;
   isProcessed: boolean;
+  sourceVideoId?: string | null;
   effectApplied?: string | null;
 }
 
@@ -64,6 +65,10 @@ interface AppStoreState {
   processingMessage: string;
   processingError: string | null;
   processingUploadRetryable: boolean;
+  settingsChangedSinceProcess: boolean;
+  videoDeleting: boolean;
+  videoDeleteError: string | null;
+  workspaceNotice: string | null;
 
   // B-roll state
   brollTargetVideo: VideoAsset | null;
@@ -113,7 +118,15 @@ interface AppStoreState {
     processingMessage: string;
     processingError: string | null;
     processingUploadRetryable: boolean;
+    settingsChangedSinceProcess: boolean;
   }>) => void;
+  setVideoDeletingState: (patch: Partial<{
+    videoDeleting: boolean;
+    videoDeleteError: string | null;
+    workspaceNotice: string | null;
+  }>) => void;
+  clearWorkspaceNotice: () => void;
+  resetVideoWorkspace: () => void;
 
   transferProcessedToBroll: () => void;
   setBrollTargetVideo: (video: VideoAsset | null) => void;
@@ -252,6 +265,10 @@ export const useAppStore = create<AppStoreState>((set, get) => ({
   processingMessage: "Ready",
   processingError: null,
   processingUploadRetryable: false,
+  settingsChangedSinceProcess: false,
+  videoDeleting: false,
+  videoDeleteError: null,
+  workspaceNotice: null,
 
   brollTargetVideo: null,
   brollOutputVideo: null,
@@ -268,18 +285,82 @@ export const useAppStore = create<AppStoreState>((set, get) => ({
       processingMessage: "Ready",
       processingError: null,
       processingUploadRetryable: false,
+      settingsChangedSinceProcess: false,
+      videoDeleteError: null,
+      workspaceNotice: video ? null : get().workspaceNotice,
     }),
 
   setProcessedVideo: (video) => set({ processedVideo: video }),
   setBackgroundImage: (bg) => {
-    const prevUrl = get().backgroundImage?.previewLocalUrl;
+    const state = get();
+    const prevUrl = state.backgroundImage?.previewLocalUrl;
     if (prevUrl && prevUrl !== bg?.previewLocalUrl) {
       URL.revokeObjectURL(prevUrl);
     }
-    set({ backgroundImage: bg });
+    const shouldInvalidate =
+      state.processingStatus === "completed" &&
+      state.sourceVideo !== null &&
+      state.backgroundImage?.objectKey !== bg?.objectKey;
+    set({
+      backgroundImage: bg,
+      ...(shouldInvalidate
+        ? {
+            processingJobId: null,
+            processingStatus: "idle" as const,
+            processingStage: null,
+            processingProgress: 0,
+            processingMessage: "Settings updated. Click Process Video to reprocess.",
+            processingError: null,
+            processingUploadRetryable: false,
+            settingsChangedSinceProcess: true,
+          }
+        : {}),
+    });
   },
-  setEffect: (effect) => set({ effect }),
-  setBlurLevel: (blurLevel) => set({ blurLevel }),
+  setEffect: (effect) => {
+    const state = get();
+    const shouldInvalidate =
+      state.processingStatus === "completed" &&
+      state.sourceVideo !== null &&
+      state.effect !== effect;
+    set({
+      effect,
+      ...(shouldInvalidate
+        ? {
+            processingJobId: null,
+            processingStatus: "idle" as const,
+            processingStage: null,
+            processingProgress: 0,
+            processingMessage: "Settings updated. Click Process Video to reprocess.",
+            processingError: null,
+            processingUploadRetryable: false,
+            settingsChangedSinceProcess: true,
+          }
+        : {}),
+    });
+  },
+  setBlurLevel: (blurLevel) => {
+    const state = get();
+    const shouldInvalidate =
+      state.processingStatus === "completed" &&
+      state.sourceVideo !== null &&
+      state.blurLevel !== blurLevel;
+    set({
+      blurLevel,
+      ...(shouldInvalidate
+        ? {
+            processingJobId: null,
+            processingStatus: "idle" as const,
+            processingStage: null,
+            processingProgress: 0,
+            processingMessage: "Settings updated. Click Process Video to reprocess.",
+            processingError: null,
+            processingUploadRetryable: false,
+            settingsChangedSinceProcess: true,
+          }
+        : {}),
+    });
+  },
   setPreviewMode: (previewMode) => set({ previewMode }),
   setUploadProgress: (uploadProgress, statusMessage = null) =>
     set({
@@ -287,6 +368,37 @@ export const useAppStore = create<AppStoreState>((set, get) => ({
       uploadStatusMessage: uploadProgress === null ? null : statusMessage,
     }),
   setProcessingState: (patch) => set(patch),
+  setVideoDeletingState: (patch) => set(patch),
+  clearWorkspaceNotice: () => set({ workspaceNotice: null, videoDeleteError: null }),
+  resetVideoWorkspace: () => {
+    const prevUrl = get().backgroundImage?.previewLocalUrl;
+    if (prevUrl) {
+      URL.revokeObjectURL(prevUrl);
+    }
+    set({
+      sourceVideo: null,
+      processedVideo: null,
+      backgroundImage: null,
+      effect: "blur",
+      blurLevel: "medium",
+      previewMode: "comparison",
+      uploadProgress: null,
+      uploadStatusMessage: null,
+      processingJobId: null,
+      processingStatus: "idle",
+      processingStage: null,
+      processingProgress: 0,
+      processingMessage: "Ready",
+      processingError: null,
+      processingUploadRetryable: false,
+      settingsChangedSinceProcess: false,
+      videoDeleting: false,
+      videoDeleteError: null,
+      brollTargetVideo: null,
+      brollOutputVideo: null,
+      ...initialBrollData,
+    });
+  },
 
   transferProcessedToBroll: () => {
     const { processedVideo } = get();
@@ -457,28 +569,7 @@ export const useAppStore = create<AppStoreState>((set, get) => ({
   setBrollComposeState: (patch) => set(patch),
 
   resetAll: () => {
-    const prevUrl = get().backgroundImage?.previewLocalUrl;
-    if (prevUrl) {
-      URL.revokeObjectURL(prevUrl);
-    }
-    set({
-      sourceVideo: null,
-      processedVideo: null,
-      backgroundImage: null,
-      effect: "blur",
-      blurLevel: "medium",
-      previewMode: "comparison",
-      uploadProgress: null,
-      processingJobId: null,
-      processingStatus: "idle",
-      processingStage: null,
-      processingProgress: 0,
-      processingMessage: "Ready",
-      processingError: null,
-      processingUploadRetryable: false,
-      brollTargetVideo: null,
-      brollOutputVideo: null,
-      ...initialBrollData,
-    });
+    get().resetVideoWorkspace();
+    set({ workspaceNotice: null });
   },
 }));

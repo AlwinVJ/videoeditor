@@ -175,6 +175,18 @@ export interface DownloadUrlResponse {
   expires_in_seconds: number;
 }
 
+export interface DeleteVideoResponse {
+  video_id: string;
+  deleted: boolean;
+  already_deleted?: boolean;
+  deleted_keys?: string[];
+  not_found_keys?: string[];
+  failed_keys?: string[];
+  deleted_video_ids?: string[];
+  cleaned_job_count?: number;
+  message: string;
+}
+
 export interface TranscriptSegment {
   start: number;
   end: number;

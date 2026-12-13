@@ -94,8 +94,16 @@ export function extractApiErrorMessage(error: unknown, fallback = "Request faile
     const payload = axiosErr.response.data;
     if (payload && typeof payload === "object") {
       const serverDetail = payload.detail || payload.message;
-      if (serverDetail) {
+      if (typeof serverDetail === "string" && serverDetail.trim()) {
         return serverDetail;
+      }
+      if (
+        serverDetail &&
+        typeof serverDetail === "object" &&
+        "message" in serverDetail &&
+        typeof (serverDetail as { message?: unknown }).message === "string"
+      ) {
+        return String((serverDetail as { message: string }).message);
       }
     }
     return `Backend returned HTTP error (${axiosErr.response.status}).`;
