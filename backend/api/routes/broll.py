@@ -10,6 +10,8 @@ from schemas.broll import (
     KeywordsResponse,
     ManualStockRequest,
     MediaTypeFilter,
+    MixedMediaTimelineRequest,
+    NormalizedTimelineResponse,
     StockSearchResponse,
     SuggestedStockRequest,
     TranscribeRequest,
@@ -182,6 +184,70 @@ def calculate_placements(
         video_duration=payload.video_duration,
     )
     return CalculatePlacementsResponse(placements=placements)
+
+
+@router.post(
+    "/timeline",
+    response_model=NormalizedTimelineResponse,
+    summary="Validate and normalize a mixed-media timeline sequence",
+)
+def validate_mixed_media_timeline(
+    payload: MixedMediaTimelineRequest,
+    broll_service: TranscriptionAndBrollService = Depends(get_broll_service),
+) -> NormalizedTimelineResponse:
+    try:
+        res = broll_service.build_mixed_media_timeline(
+            video_id=payload.video_id,
+            segments=[s.model_dump() for s in payload.segments],
+            intro=payload.intro.model_dump() if payload.intro else None,
+            outro=payload.outro.model_dump() if payload.outro else None,
+        )
+        return NormalizedTimelineResponse(**res)
+    except KeyError as exc:
+        raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail=str(exc)) from exc
+    except ValueError as exc:
+        raise HTTPException(status_code=status.HTTP_400_BAD_REQUEST, detail=str(exc)) from exc
+
+
+@router.post(
+    "/process",
+    response_model=BrollJobStatusResponse,
+    status_code=status.HTTP_202_ACCEPTED,
+    summary="Start asynchronous mixed-media video composition job",
+)
+def start_mixed_media_process(
+    payload: MixedMediaTimelineRequest,
+    broll_service: TranscriptionAndBrollService = Depends(get_broll_service),
+) -> BrollJobStatusResponse:
+    try:
+        job = broll_service.start_mixed_media_job(
+            video_id=payload.video_id,
+            segments=[s.model_dump() for s in payload.segments],
+            intro=payload.intro.model_dump() if payload.intro else None,
+            outro=payload.outro.model_dump() if payload.outro else None,
+            preserve_original_audio=payload.preserve_original_audio,
+        )
+        return BrollJobStatusResponse(
+            job_id=job.job_id,
+            job_type=job.job_type,
+            status=job.status,
+            stage=job.stage,
+            progress=job.progress,
+            message=job.message,
+            video_id=job.video_id,
+            segments=None,
+            output_video_id=job.output_video_id,
+            error=job.error,
+            upload_retryable=job.upload_retryable,
+            created_at=job.created_at,
+            updated_at=job.updated_at,
+        )
+    except KeyError as exc:
+        raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail=str(exc)) from exc
+    except ValueError as exc:
+        raise HTTPException(status_code=status.HTTP_400_BAD_REQUEST, detail=str(exc)) from exc
+    except StorageConfigurationError as exc:
+        raise HTTPException(status_code=status.HTTP_503_SERVICE_UNAVAILABLE, detail=str(exc)) from exc
 
 
 @router.post(

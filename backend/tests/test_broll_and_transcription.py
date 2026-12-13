@@ -210,3 +210,250 @@ def test_stock_image_and_mixed_media_search(test_context):
         )
         assert resp_img.status_code == 200
         assert all(c["media_type"] == "image" for c in resp_img.json()["clips"])
+
+
+def test_mixed_media_timeline_validation_and_ordering(test_context):
+    client = test_context["client"]
+    video_svc = test_context["video_svc"]
+    sample_video = test_context["sample_video"]
+
+    video_svc.save_record(
+        VideoRecord(
+            video_id="vid_timeline",
+            object_key="uploads/vid_timeline/original.mp4",
+            filename="sample.mp4",
+            download_filename="sample.mp4",
+            content_type="video/mp4",
+            size_bytes=sample_video.stat().st_size,
+            metadata={"width": 640, "height": 360, "fps": 24.0, "total_frames": 48, "duration": 2.0},
+        )
+    )
+
+    resp = client.post(
+        "/api/broll/timeline",
+        json={
+            "video_id": "vid_timeline",
+            "intro": {
+                "enabled": True,
+                "title": "Introduction to AI",
+                "subtitle": "Key concepts",
+                "duration": 3.0,
+                "image_url": "https://cdn.pixabay.com/intro.jpg",
+            },
+            "outro": {
+                "enabled": True,
+                "title": "Thank You for Watching",
+                "subtitle": "Like, Share & Subscribe",
+                "duration": 2.5,
+            },
+            "segments": [
+                {
+                    "segment_id": "seg_orig_1",
+                    "segment_type": "original_video",
+                    "order": 0,
+                    "start_time": 0.0,
+                    "duration": 1.0,
+                },
+                {
+                    "segment_id": "seg_img_1",
+                    "segment_type": "stock_image",
+                    "order": 1,
+                    "source_asset_id": "9001",
+                    "source_url": "https://cdn.pixabay.com/ai.jpg",
+                    "duration": 2.5,
+                    "fit_mode": "contain",
+                },
+                {
+                    "segment_id": "seg_orig_2",
+                    "segment_type": "original_video",
+                    "order": 2,
+                    "start_time": 1.0,
+                    "duration": 1.0,
+                },
+            ],
+        },
+    )
+    assert resp.status_code == 200, resp.text
+    data = resp.json()
+    assert data["segment_count"] == 5
+    assert [s["segment_type"] for s in data["segments"]] == [
+        "intro_card",
+        "original_video",
+        "stock_image",
+        "original_video",
+        "thank_you_card",
+    ]
+    assert data["total_duration"] == 10.0
+    assert data["segments"][0]["timeline_start"] == 0.0
+    assert data["segments"][-1]["timeline_end"] == 10.0
+
+    # Reject missing intro title when enabled, empty timeline, and missing stock URL
+    bad_intro = client.post(
+        "/api/broll/timeline",
+        json={"video_id": "vid_timeline", "intro": {"enabled": True, "title": "   ", "duration": 3.0}, "segments": []},
+    )
+    assert bad_intro.status_code == 400
+
+    bad_stock = client.post(
+        "/api/broll/timeline",
+        json={
+            "video_id": "vid_timeline",
+            "segments": [{"segment_id": "s1", "segment_type": "stock_image", "duration": 3.0}],
+        },
+    )
+    assert bad_stock.status_code == 400
+
+
+def test_mixed_media_ffmpeg_composition_end_to_end(test_context, tmp_path):
+    from PIL import Image
+    from core.audio import has_audio_stream
+    from core.pipeline import get_image_metadata, render_title_card_image
+    from core.video_io import get_video_metadata
+
+    client = test_context["client"]
+    objects = test_context["objects"]
+    video_svc = test_context["video_svc"]
+    settings = test_context["settings"]
+    sample_video = test_context["sample_video"]
+
+    # Create local landscape + portrait stock test images (mocked external assets)
+    img_landscape = tmp_path / "stock_landscape.jpg"
+    Image.new("RGB", (800, 450), (30, 110, 200)).save(img_landscape, format="JPEG")
+    img_portrait = tmp_path / "stock_portrait.png"
+    Image.new("RGB", (400, 800), (200, 90, 50)).save(img_portrait, format="PNG")
+
+    meta_img = get_image_metadata(img_portrait)
+    assert meta_img["width"] == 400 and meta_img["height"] == 800
+
+    card_preview = render_title_card_image(
+        title="Introduction to AI",
+        subtitle="Neural Networks",
+        width=640,
+        height=360,
+        output_path=tmp_path / "card_test.png",
+        background_image_path=img_landscape,
+        fit_mode="cover",
+        attribution="Pixabay • ai_creator",
+    )
+    assert card_preview.exists() and card_preview.stat().st_size > 0
+
+    key = "uploads/vid_mix/original.mp4"
+    objects[key] = {
+        "size": sample_video.stat().st_size,
+        "content_type": "video/mp4",
+        "local_fixture": str(sample_video),
+    }
+    video_svc.save_record(
+        VideoRecord(
+            video_id="vid_mix",
+            object_key=key,
+            filename="sample.mp4",
+            download_filename="sample.mp4",
+            content_type="video/mp4",
+            size_bytes=sample_video.stat().st_size,
+            metadata={"width": 640, "height": 360, "fps": 24.0, "total_frames": 48, "duration": 2.0},
+        )
+    )
+
+    # Compose Intro (1.5s) + Original[0..1s] + Stock Video (1.0s) + Stock Image (1.5s, contain) + Original[1..2s] + Outro (1.5s)
+    # Total expected duration ~= 7.5s
+    proc_resp = client.post(
+        "/api/broll/process",
+        json={
+            "video_id": "vid_mix",
+            "preserve_original_audio": True,
+            "intro": {
+                "enabled": True,
+                "title": "Introduction to AI",
+                "subtitle": "Foundations",
+                "duration": 1.5,
+                "image_url": str(img_landscape.resolve()),
+                "fit_mode": "cover",
+            },
+            "outro": {
+                "enabled": True,
+                "title": "Thank You for Watching",
+                "subtitle": "Like, Share & Subscribe",
+                "duration": 1.5,
+            },
+            "segments": [
+                {
+                    "segment_id": "orig_1",
+                    "segment_type": "original_video",
+                    "order": 0,
+                    "start_time": 0.0,
+                    "duration": 1.0,
+                },
+                {
+                    "segment_id": "sv_1",
+                    "segment_type": "stock_video",
+                    "order": 1,
+                    "source_asset_id": "501",
+                    "source_url": str(sample_video.resolve()),
+                    "duration": 1.0,
+                    "fit_mode": "cover",
+                },
+                {
+                    "segment_id": "si_1",
+                    "segment_type": "stock_image",
+                    "order": 2,
+                    "source_asset_id": "9002",
+                    "source_url": str(img_portrait.resolve()),
+                    "duration": 1.5,
+                    "fit_mode": "contain",
+                    "transition": "fade",
+                },
+                {
+                    "segment_id": "orig_2",
+                    "segment_type": "original_video",
+                    "order": 3,
+                    "start_time": 1.0,
+                    "duration": 1.0,
+                },
+            ],
+        },
+    )
+    assert proc_resp.status_code == 202, proc_resp.text
+    job_id = proc_resp.json()["job_id"]
+
+    final = None
+    for _ in range(90):
+        final = client.get(f"/api/broll/{job_id}").json()
+        if final["status"] in ("completed", "failed"):
+            break
+        time.sleep(0.25)
+
+    assert final is not None and final["status"] == "completed", final
+    assert final["output_video_id"] is not None
+    output_key = f"processed/{job_id}/output.mp4"
+    assert output_key in objects
+    rendered_bytes = objects[output_key]["bytes"]
+    assert len(rendered_bytes) > 0
+
+    rendered_file = tmp_path / "final_mixed_media.mp4"
+    rendered_file.write_bytes(rendered_bytes)
+    out_meta = get_video_metadata(rendered_file)
+    assert out_meta["width"] == 640 and out_meta["height"] == 360
+    assert 6.5 <= out_meta["duration"] <= 8.5
+    if has_audio_stream(sample_video):
+        assert has_audio_stream(rendered_file)
+
+    assert not (settings.TEMP_DIR / "jobs" / job_id).exists()
+
+
+def test_mixed_media_rejects_corrupt_and_missing_stock_assets(test_context, tmp_path):
+    from core.pipeline import download_stock_image
+
+    bad_img = tmp_path / "not_an_image.jpg"
+    bad_img.write_bytes(b"<html>404 Not Found</html>")
+    try:
+        download_stock_image({"id": "bad1", "local_path": str(bad_img)}, tmp_path)
+        assert False, "Expected ValueError for corrupt image"
+    except ValueError:
+        pass
+
+    try:
+        download_stock_image({"id": "missing1"}, tmp_path)
+        assert False, "Expected ValueError for missing URL"
+    except ValueError:
+        pass

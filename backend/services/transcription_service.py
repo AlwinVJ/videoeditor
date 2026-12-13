@@ -4,7 +4,7 @@ from typing import Any, Dict, List, Optional
 
 from config.settings import Settings, get_settings
 from core.keywords import generate_keywords_from_transcript
-from core.pipeline import compose_broll_video
+from core.pipeline import compose_broll_video, compose_mixed_media_video
 from core.stock import (
     calculate_clip_placements,
     calculate_timeline_percentages,
@@ -249,6 +249,154 @@ class TranscriptionAndBrollService:
             total_duration=video_duration,
         )
 
+    @staticmethod
+    def _build_title_card_segment(
+        card_type: str,
+        card_cfg: Dict[str, Any],
+    ) -> Dict[str, Any]:
+        title = str(card_cfg.get("title") or "").strip()
+        if not title:
+            label = "Intro card title" if card_type == "intro_card" else "Thank-you card text"
+            raise ValueError(f"{label} is required when the card is enabled.")
+        subtitle = str(card_cfg.get("subtitle") or "").strip()
+        duration = round(float(card_cfg.get("duration") or 4.0), 2)
+        if duration < 1.0 or duration > 30.0:
+            raise ValueError(f"{card_type} duration must be between 1.0 and 30.0 seconds.")
+        return {
+            "segment_id": f"{card_type}_main",
+            "segment_type": card_type,
+            "order": 0,
+            "source_asset_id": str(card_cfg.get("image_id") or card_type),
+            "source_url": str(card_cfg.get("image_url") or "").strip() or None,
+            "thumbnail_url": str(card_cfg.get("thumbnail_url") or card_cfg.get("image_url") or "").strip() or None,
+            "title": title,
+            "subtitle": subtitle or None,
+            "start_time": 0.0,
+            "duration": duration,
+            "fit_mode": card_cfg.get("fit_mode") or "cover",
+            "transition": card_cfg.get("transition") or "none",
+            "provider": "pixabay" if card_cfg.get("image_url") else "aideo",
+            "attribution": card_cfg.get("attribution"),
+            "background_color": card_cfg.get("background_color") or "#14151F",
+        }
+
+    def build_mixed_media_timeline(
+        self,
+        video_id: str,
+        segments: List[Dict[str, Any]],
+        intro: Optional[Dict[str, Any]] = None,
+        outro: Optional[Dict[str, Any]] = None,
+    ) -> Dict[str, Any]:
+        """
+        Validate and normalize a mixed-media timeline combining original video segments,
+        stock videos, stock images, optional intro card (always first), and optional
+        thank-you card (always last).
+        """
+        source_record = self.video_service.get_record(video_id)
+        source_meta = source_record.metadata or {}
+        source_dur = float(source_meta.get("duration") or 0.0)
+        source_w = int(source_meta.get("width") or 0) or None
+        source_h = int(source_meta.get("height") or 0) or None
+
+        body_segments: List[Dict[str, Any]] = []
+        seen_ids = set()
+
+        ordered_input = sorted(
+            [dict(s) for s in (segments or [])],
+            key=lambda item: int(item.get("order", 0) or 0),
+        )
+
+        for idx, seg in enumerate(ordered_input):
+            seg_type = str(seg.get("segment_type") or "").strip()
+            if seg_type in {"intro_card", "thank_you_card"}:
+                # Intro/outro cards are placed strictly via intro/outro config unless explicitly standalone
+                if (seg_type == "intro_card" and intro and intro.get("enabled")) or (
+                    seg_type == "thank_you_card" and outro and outro.get("enabled")
+                ):
+                    continue
+
+            seg_id = str(seg.get("segment_id") or f"seg_{idx + 1}").strip()
+            if seg_id in seen_ids:
+                raise ValueError(f"Duplicate segment_id '{seg_id}' in timeline.")
+            seen_ids.add(seg_id)
+
+            duration = round(float(seg.get("duration") or 0.0), 2)
+            if duration <= 0.0:
+                raise ValueError(f"Segment '{seg_id}' must have a positive duration.")
+
+            start_time = round(float(seg.get("start_time") or 0.0), 2)
+            if start_time < 0.0:
+                raise ValueError(f"Segment '{seg_id}' start_time cannot be negative.")
+
+            if seg_type in {"stock_video", "stock_image"}:
+                src_url = str(seg.get("source_url") or "").strip()
+                if not src_url:
+                    raise ValueError(
+                        f"Stock media segment '{seg_id}' ({seg_type}) is missing a valid source_url."
+                    )
+
+            if seg_type == "original_video":
+                if not seg.get("source_asset_id"):
+                    seg["source_asset_id"] = source_record.video_id
+                if source_dur > 0 and start_time >= source_dur:
+                    raise ValueError(
+                        f"Original video segment '{seg_id}' start_time ({start_time:.1f}s) "
+                        f"exceeds video duration ({source_dur:.1f}s)."
+                    )
+                if not seg.get("width") and source_w:
+                    seg["width"] = source_w
+                if not seg.get("height") and source_h:
+                    seg["height"] = source_h
+                if not seg.get("title"):
+                    seg["title"] = source_record.filename
+
+            w_val = int(seg.get("width") or 0) or None
+            h_val = int(seg.get("height") or 0) or None
+            if w_val and h_val and not seg.get("aspect_ratio"):
+                seg["aspect_ratio"] = f"{w_val}:{h_val}"
+
+            seg["segment_id"] = seg_id
+            seg["start_time"] = start_time
+            seg["duration"] = duration
+            seg["fit_mode"] = seg.get("fit_mode") or "cover"
+            seg["transition"] = seg.get("transition") or "none"
+            body_segments.append(seg)
+
+        final_segments: List[Dict[str, Any]] = []
+        if intro and intro.get("enabled"):
+            final_segments.append(self._build_title_card_segment("intro_card", intro))
+
+        final_segments.extend(body_segments)
+
+        if outro and outro.get("enabled"):
+            final_segments.append(self._build_title_card_segment("thank_you_card", outro))
+
+        if not final_segments:
+            raise ValueError(
+                "Timeline must contain at least one segment or an enabled intro/thank-you card."
+            )
+
+        cursor = 0.0
+        for order_idx, item in enumerate(final_segments):
+            item["order"] = order_idx
+            item["timeline_start"] = round(cursor, 2)
+            cursor += float(item["duration"])
+            item["timeline_end"] = round(cursor, 2)
+
+        total_duration = round(cursor, 2)
+        if total_duration > self.settings.MAX_VIDEO_DURATION_SECONDS:
+            raise ValueError(
+                f"Total timeline duration ({total_duration:.1f}s) exceeds the "
+                f"{self.settings.MAX_VIDEO_DURATION_SECONDS:.0f}s maximum processing limit."
+            )
+
+        return {
+            "video_id": source_record.video_id,
+            "segments": final_segments,
+            "total_duration": total_duration,
+            "segment_count": len(final_segments),
+        }
+
     def start_broll_compose_job(
         self,
         video_id: str,
@@ -270,18 +418,62 @@ class TranscriptionAndBrollService:
             message="Queued for B-roll timeline composition",
         )
         self.processing_service.submit_background_task(
-            self._run_broll_compose_worker,
+            self._run_composition_worker,
             job.job_id,
             source_record.video_id,
-            placements,
+            lambda local_input, local_output, clips_dir, on_progress: compose_broll_video(
+                original_video_path=local_input,
+                broll_placements=placements,
+                output_path=local_output,
+                temp_dir=clips_dir,
+                progress_callback=on_progress,
+            ),
+            "broll",
         )
         return job
 
-    def _run_broll_compose_worker(
+    def start_mixed_media_job(
+        self,
+        video_id: str,
+        segments: List[Dict[str, Any]],
+        intro: Optional[Dict[str, Any]] = None,
+        outro: Optional[Dict[str, Any]] = None,
+        preserve_original_audio: bool = True,
+    ) -> JobRecord:
+        normalized = self.build_mixed_media_timeline(
+            video_id=video_id,
+            segments=segments,
+            intro=intro,
+            outro=outro,
+        )
+        timeline_segments = normalized["segments"]
+        job = self.processing_service.create_job(
+            job_type="broll_compose",
+            video_id=normalized["video_id"],
+            message="Queued for mixed-media timeline composition",
+        )
+        self.processing_service.submit_background_task(
+            self._run_composition_worker,
+            job.job_id,
+            normalized["video_id"],
+            lambda local_input, local_output, clips_dir, on_progress: compose_mixed_media_video(
+                original_video_path=local_input,
+                timeline_segments=timeline_segments,
+                output_path=local_output,
+                temp_dir=clips_dir,
+                preserve_original_audio=preserve_original_audio,
+                progress_callback=on_progress,
+            ),
+            "mixed_media",
+        )
+        return job
+
+    def _run_composition_worker(
         self,
         job_id: str,
         video_id: str,
-        placements: List[Dict[str, Any]],
+        render_fn: Any,
+        effect_applied: str,
     ) -> None:
         job_dir = get_job_dir(self.settings.TEMP_DIR, job_id)
         acquired = False
@@ -295,7 +487,7 @@ class TranscriptionAndBrollService:
                 status=JobStatus.PROCESSING,
                 stage="downloading",
                 progress=5,
-                message="Retrieving target video from cloud storage...",
+                message="Preparing media and retrieving target video from cloud storage...",
             )
 
             ext = Path(source_record.filename).suffix or ".mp4"
@@ -313,16 +505,10 @@ class TranscriptionAndBrollService:
                     message=status_msg,
                 )
 
-            compose_broll_video(
-                original_video_path=local_input,
-                broll_placements=placements,
-                output_path=local_output,
-                temp_dir=clips_dir,
-                progress_callback=on_compose_progress,
-            )
+            render_fn(local_input, local_output, clips_dir, on_compose_progress)
 
             if not local_output.exists() or local_output.stat().st_size == 0:
-                raise RuntimeError("B-roll rendered output video file was not generated.")
+                raise RuntimeError("Rendered mixed-media output video file was not generated.")
 
             output_key = self.storage.build_processed_key(job_id, extension=".mp4")
             output_video_id = self.processing_service.upload_and_finalize_output(
@@ -331,21 +517,21 @@ class TranscriptionAndBrollService:
                 source_record=source_record,
                 local_output=local_output,
                 output_key=output_key,
-                effect_applied="broll",
+                effect_applied=effect_applied,
                 prefix_type="broll",
-                upload_message="Uploading final B-roll video to cloud storage...",
-                completed_message="B-roll video generation complete!",
+                upload_message="Uploading final video to cloud storage...",
+                completed_message="Mixed-media video generation complete!",
                 cleanup_intermediates=[local_input, clips_dir],
             )
-            logger.info("Completed broll_compose job=%s output_video_id=%s", job_id, output_video_id)
+            logger.info("Completed %s job=%s output_video_id=%s", effect_applied, job_id, output_video_id)
 
         except Exception as exc:
-            logger.exception("B-roll composition failed for job=%s: %s", job_id, exc)
+            logger.exception("Composition failed for job=%s: %s", job_id, exc)
             self.processing_service.handle_job_failure(
                 job_id,
                 job_dir,
                 exc,
-                default_message="B-roll video generation failed.",
+                default_message="Video composition failed.",
             )
         finally:
             if acquired:
