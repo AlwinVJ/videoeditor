@@ -23,11 +23,11 @@ export async function getVideoDownloadUrl(videoId: string): Promise<DownloadUrlR
 
 export async function deleteStoredVideo(
   videoId: string,
-  backgroundKey?: string | null
+  backgroundVideoId?: string | null
 ): Promise<DeleteVideoResponse> {
   try {
     const { data } = await apiClient.delete<DeleteVideoResponse>(`/api/videos/${videoId}`, {
-      params: backgroundKey ? { background_key: backgroundKey } : undefined,
+      params: backgroundVideoId ? { background_video_id: backgroundVideoId } : undefined,
     });
     return data;
   } catch (err) {
