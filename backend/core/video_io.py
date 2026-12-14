@@ -12,6 +12,18 @@ from core.worker import VideoFrameSegmenter
 from core.utils import safe_unlink
 
 
+def _write_pipe_frame(pipe, frame) -> None:
+    """Write a full contiguous frame buffer to an unbuffered pipe without partial-write loss."""
+    view = memoryview(frame).cast("B")
+    total = len(view)
+    offset = 0
+    while offset < total:
+        written = pipe.write(view[offset:])
+        if not written:
+            raise BrokenPipeError("FFmpeg stdin pipe accepted 0 bytes")
+        offset += written
+
+
 def get_video_metadata(video_path: Path) -> dict:
     """Extract metadata from a video file quickly from stream headers."""
     cap = cv2.VideoCapture(str(video_path))
@@ -136,7 +148,7 @@ def process_video(
 
             try:
                 # Zero-copy memoryview write avoids allocating large temporary Python byte buffers
-                ffmpeg_proc.stdin.write(memoryview(processed_frame))
+                _write_pipe_frame(ffmpeg_proc.stdin, processed_frame)
             except (BrokenPipeError, IOError) as e:
                 raise RuntimeError("FFmpeg pipe closed unexpectedly during frame encoding.") from e
 

@@ -1,7 +1,9 @@
 import os
+import re
 import shutil
 import subprocess
 from pathlib import Path
+from typing import Tuple
 
 
 def get_ffmpeg_executable() -> str:
@@ -28,6 +30,29 @@ def get_ffmpeg_executable() -> str:
     )
 
 
+def probe_audio_stream(video_path: Path) -> Tuple[bool, bool]:
+    """
+    Probe a video file once via FFmpeg stderr.
+    Returns (has_audio, is_aac_codec).
+    """
+    ffmpeg_path = get_ffmpeg_executable()
+    try:
+        proc = subprocess.run(
+            [ffmpeg_path, "-hide_banner", "-i", str(video_path)],
+            stdout=subprocess.PIPE,
+            stderr=subprocess.PIPE,
+            text=True,
+            timeout=15,
+        )
+        match = re.search(r"Audio:\s*([a-zA-Z0-9_]+)", proc.stderr or "")
+        if not match:
+            return False, False
+        return True, match.group(1).lower() == "aac"
+    except Exception as e:
+        print(f"Audio stream probe failed for {video_path}: {e}")
+        return False, False
+
+
 def create_ffmpeg_pipe_process(
     original_video: Path,
     final_output: Path,
@@ -38,12 +63,14 @@ def create_ffmpeg_pipe_process(
     """
     Launch an FFmpeg process that accepts raw BGR frames from stdin and multiplexes
     audio directly from the original video in a single pass.
-    Configured with ultrafast preset, fastdecode tuning, faststart index,
-    and a 2-thread ceiling to minimize CPU usage on constrained containers.
+    Stream-copies compatible AAC audio without re-encoding, omits audio demuxing for
+    silent sources, and sizes the stdin buffer to match raw frame writes.
     """
     ffmpeg_path = get_ffmpeg_executable()
     final_output = Path(final_output)
     final_output.parent.mkdir(parents=True, exist_ok=True)
+
+    has_audio, is_aac = probe_audio_stream(Path(original_video))
 
     command = [
         ffmpeg_path,
@@ -55,26 +82,37 @@ def create_ffmpeg_pipe_process(
         "-pix_fmt", "bgr24",
         "-r", str(fps),
         "-i", "pipe:0",
-        "-i", str(original_video),
+    ]
+    if has_audio:
+        command.extend(["-i", str(original_video)])
+
+    command.extend([
         "-c:v", "libx264",
         "-preset", "ultrafast",
         "-tune", "fastdecode",
         "-crf", "23",
         "-threads", "2",
-        "-c:a", "aac",
-        "-b:a", "192k",
         "-map", "0:v:0",
-        "-map", "1:a:0?",
         "-pix_fmt", "yuv420p",
         "-movflags", "+faststart",
-        str(final_output),
-    ]
+    ])
+
+    if has_audio:
+        command.extend(["-map", "1:a:0?"])
+        if is_aac:
+            command.extend(["-c:a", "copy"])
+        else:
+            command.extend(["-c:a", "aac", "-b:a", "192k"])
+
+    command.append(str(final_output))
 
     return subprocess.Popen(
         command,
         stdin=subprocess.PIPE,
         stdout=subprocess.DEVNULL,
         stderr=subprocess.PIPE,
+        # Unbuffered FileIO passes the contiguous memoryview directly without 6MB BufferedWriter copies
+        bufsize=0,
     )
 
 
@@ -130,19 +168,8 @@ def has_audio_stream(video_path: Path) -> bool:
     Check if a video file has at least one audio stream using an FFmpeg probe.
     Returns True if an audio stream is detected, False otherwise.
     """
-    ffmpeg_path = get_ffmpeg_executable()
-    try:
-        proc = subprocess.run(
-            [ffmpeg_path, "-hide_banner", "-i", str(video_path)],
-            stdout=subprocess.PIPE,
-            stderr=subprocess.PIPE,
-            text=True,
-            timeout=15,
-        )
-        return "Audio:" in proc.stderr
-    except Exception as e:
-        print(f"Audio stream probe failed for {video_path}: {e}")
-        return False
+    has_audio, _ = probe_audio_stream(video_path)
+    return has_audio
 
 
 def extract_audio_for_transcription(
