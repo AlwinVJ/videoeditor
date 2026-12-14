@@ -12,6 +12,13 @@ from pathlib import Path
 import cv2
 import numpy as np
 
+from core.effects import (
+    EffectScratchBuffers,
+    apply_blur_effect,
+    apply_replace_effect,
+    apply_white_effect,
+)
+
 # Clamp OpenCV internal thread pool to 1 thread to avoid host oversubscription
 cv2.setNumThreads(1)
 
@@ -72,8 +79,8 @@ class VideoFrameSegmenter:
         self._small_mask_u8 = np.empty((256, 256), dtype=np.uint8)
         self._soft_mask_u8 = None
         self._fg_mask_u8 = None
-        self._fg_cond = None
         self._mask_shape = None
+        self._effect_scratch = EffectScratchBuffers()
 
         # Pre-scale background image once if target size is known
         self.bg_image = None
@@ -90,12 +97,11 @@ class VideoFrameSegmenter:
         if self._mask_shape != (h, w):
             self._soft_mask_u8 = np.empty((h, w), dtype=np.uint8)
             self._fg_mask_u8 = np.empty((h, w), dtype=np.uint8)
-            self._fg_cond = np.empty((h, w, 1), dtype=bool)
             self._mask_shape = (h, w)
             self.cached_mask = None
 
     def update_mask_if_needed(self, frame: np.ndarray) -> np.ndarray:
-        """Run MediaPipe segmentation on stride frames and cache foreground masks."""
+        """Run MediaPipe segmentation on stride frames and cache foreground mask."""
         h, w = frame.shape[:2]
         self._ensure_mask_buffers(h, w)
 
@@ -123,39 +129,38 @@ class VideoFrameSegmenter:
                 interpolation=cv2.INTER_LINEAR,
             )
             cv2.threshold(self._soft_mask_u8, 127, 255, cv2.THRESH_BINARY, dst=self._fg_mask_u8)
-            np.greater_equal(self._soft_mask_u8, 128, out=self._fg_cond[..., 0])
             self.cached_mask = self._fg_mask_u8
 
         self.frame_idx += 1
-        return self._fg_cond
+        return self._fg_mask_u8
 
-    def apply_effect(self, frame: np.ndarray) -> np.ndarray:
+    def apply_effect(self, frame: np.ndarray, out: np.ndarray | None = None) -> np.ndarray:
         """Apply configured background effect using the cached foreground mask."""
-        h, w = frame.shape[:2]
-        condition = self._fg_cond
+        fg_mask = self._fg_mask_u8
 
         if self.effect == "blur":
-            blur_w = max(16, w // 4)
-            blur_h = max(16, h // 4)
-            small_blur = cv2.resize(frame, (blur_w, blur_h), interpolation=cv2.INTER_LINEAR)
-            blurred_small = cv2.GaussianBlur(
-                small_blur, (self.blur_strength, self.blur_strength), 0
+            return apply_blur_effect(
+                frame=frame,
+                fg_mask_u8=fg_mask,
+                blur_strength=self.blur_strength,
+                scratch=self._effect_scratch,
+                out=out,
             )
-            blurred = cv2.resize(blurred_small, (w, h), interpolation=cv2.INTER_LINEAR)
-            output = np.where(condition, frame, blurred)
 
-        elif self.effect == "replace" and self.bg_image is not None:
-            output = np.where(condition, frame, self.bg_image)
+        if self.effect == "replace" and self.bg_image is not None:
+            return apply_replace_effect(
+                frame=frame,
+                bg_image=self.bg_image,
+                fg_mask_u8=fg_mask,
+                out=out,
+            )
 
-        elif self.effect == "white":
-            output = np.where(condition, frame, 255)
+        if self.effect == "white":
+            return apply_white_effect(frame=frame, fg_mask_u8=fg_mask, out=out)
 
-        else:
-            output = frame
+        return frame
 
-        return output
-
-    def process_frame(self, frame: np.ndarray) -> np.ndarray:
+    def process_frame(self, frame: np.ndarray, out: np.ndarray | None = None) -> np.ndarray:
         if self.effect == "none":
             return frame
 
@@ -167,15 +172,15 @@ class VideoFrameSegmenter:
                 self.bg_image = cv2.resize(self.bg_image, (w, h), interpolation=cv2.INTER_LINEAR)
 
         self.update_mask_if_needed(frame)
-        return self.apply_effect(frame)
+        return self.apply_effect(frame, out=out)
 
     def close(self):
-        # Retain shared segmenter in memory for instant reuse; drop per-video mask buffers
+        # Retain shared segmenter in memory for instant reuse; drop per-video buffers
         self.cached_mask = None
         self._soft_mask_u8 = None
         self._fg_mask_u8 = None
-        self._fg_cond = None
         self._mask_shape = None
+        self._effect_scratch.release()
 
 
 def initialize_worker(effect, bg_image, blur_strength):
