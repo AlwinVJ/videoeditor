@@ -370,58 +370,24 @@ def profile_stages(
             s1 = time.perf_counter()
             t_decode += s1 - s0
 
-            if has_raw_segmenter and effect != "none" and not hasattr(segmenter, "_compute_mask"):
-                # Legacy VideoFrameSegmenter detailed instrumentation without modifying production code
+            if effect != "none" and hasattr(segmenter, "update_mask_if_needed") and hasattr(segmenter, "apply_effect"):
                 h, w = frame.shape[:2]
                 if segmenter.effect == "replace" and segmenter.bg_image is not None:
                     if segmenter.bg_image.shape[:2] != (h, w):
                         segmenter.bg_image = cv2.resize(
                             segmenter.bg_image, (w, h), interpolation=cv2.INTER_LINEAR
                         )
-                needs_inf = (
-                    segmenter.cached_mask is None
-                    or (segmenter.frame_idx % segmenter.frame_stride == 0)
-                )
-                if needs_inf:
-                    import mediapipe as mp
-
-                    small = cv2.resize(frame, (256, 256), interpolation=cv2.INTER_LINEAR)
-                    rgb = cv2.cvtColor(small, cv2.COLOR_BGR2RGB)
-                    mp_img = mp.Image(image_format=mp.ImageFormat.SRGB, data=rgb)
-                    res = segmenter.segmenter.segment(mp_img)
-                    raw_mask = res.category_mask.numpy_view()
-                    segmenter.cached_mask = cv2.resize(
-                        raw_mask, (w, h), interpolation=cv2.INTER_NEAREST
-                    )
-                segmenter.frame_idx += 1
+                segmenter.update_mask_if_needed(frame)
                 s2 = time.perf_counter()
                 t_mediapipe += s2 - s1
 
-                condition = (segmenter.cached_mask < 0.5)[..., None]
-                if segmenter.effect == "blur":
-                    bw = max(16, w // 4)
-                    bh = max(16, h // 4)
-                    sb = cv2.resize(frame, (bw, bh), interpolation=cv2.INTER_LINEAR)
-                    bs = cv2.GaussianBlur(sb, (segmenter.blur_strength, segmenter.blur_strength), 0)
-                    bl = cv2.resize(bs, (w, h), interpolation=cv2.INTER_LINEAR)
-                    processed = np.where(condition, frame, bl)
-                elif segmenter.effect == "replace" and segmenter.bg_image is not None:
-                    processed = np.where(condition, frame, segmenter.bg_image)
-                elif segmenter.effect == "white":
-                    processed = np.where(condition, frame, 255)
-                else:
-                    processed = frame
+                processed = segmenter.apply_effect(frame)
                 s3 = time.perf_counter()
                 t_effect += s3 - s2
             else:
                 processed = segmenter.process_frame(frame)
                 s3 = time.perf_counter()
-                # When optimized segmenter stores last timings, collect them if available
-                if hasattr(segmenter, "last_stage_timings"):
-                    t_mediapipe += segmenter.last_stage_timings.get("mediapipe", 0.0)
-                    t_effect += segmenter.last_stage_timings.get("effect", 0.0)
-                else:
-                    t_effect += s3 - s1
+                t_effect += s3 - s1
 
             s4 = time.perf_counter()
             ffmpeg_proc.stdin.write(memoryview(processed))
