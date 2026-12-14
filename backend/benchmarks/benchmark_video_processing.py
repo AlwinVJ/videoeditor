@@ -33,7 +33,7 @@ if str(BACKEND_DIR) not in sys.path:
     sys.path.insert(0, str(BACKEND_DIR))
 
 from core.audio import create_ffmpeg_pipe_process, get_ffmpeg_executable, has_audio_stream  # noqa: E402
-from core.video_io import compute_target_resolution, get_video_metadata, process_video  # noqa: E402
+from core.video_io import _write_pipe_frame, compute_target_resolution, get_video_metadata, process_video  # noqa: E402
 from core.worker import VideoFrameSegmenter, get_shared_segmenter  # noqa: E402
 
 
@@ -358,15 +358,30 @@ def profile_stages(
     # only if segmenter exposes standard attributes cleanly; time full process_frame vs split.
     has_raw_segmenter = hasattr(segmenter, "segmenter") and hasattr(segmenter, "frame_stride")
 
+    decode_buf = None
+    resize_buf = np.empty((target_h, target_w, 3), dtype=np.uint8) if needs_resize else None
+    out_buf = np.empty((target_h, target_w, 3), dtype=np.uint8) if effect != "none" else None
+
     try:
         while True:
             s0 = time.perf_counter()
-            ret, frame = cap.read()
-            if not ret or frame is None:
-                t_decode += time.perf_counter() - s0
-                break
+            if decode_buf is None:
+                ret, frame = cap.read()
+                if not ret or frame is None:
+                    t_decode += time.perf_counter() - s0
+                    break
+                decode_buf = frame
+            else:
+                if not cap.grab():
+                    t_decode += time.perf_counter() - s0
+                    break
+                ret, frame = cap.retrieve(decode_buf)
+                if not ret or frame is None:
+                    t_decode += time.perf_counter() - s0
+                    break
             if needs_resize:
-                frame = cv2.resize(frame, (target_w, target_h), interpolation=cv2.INTER_LINEAR)
+                cv2.resize(frame, (target_w, target_h), dst=resize_buf, interpolation=cv2.INTER_LINEAR)
+                frame = resize_buf
             s1 = time.perf_counter()
             t_decode += s1 - s0
 
@@ -381,16 +396,16 @@ def profile_stages(
                 s2 = time.perf_counter()
                 t_mediapipe += s2 - s1
 
-                processed = segmenter.apply_effect(frame)
+                processed = segmenter.apply_effect(frame, out=out_buf)
                 s3 = time.perf_counter()
                 t_effect += s3 - s2
             else:
-                processed = segmenter.process_frame(frame)
+                processed = segmenter.process_frame(frame, out=out_buf)
                 s3 = time.perf_counter()
                 t_effect += s3 - s1
 
             s4 = time.perf_counter()
-            ffmpeg_proc.stdin.write(memoryview(processed))
+            _write_pipe_frame(ffmpeg_proc.stdin, processed)
             s5 = time.perf_counter()
             t_pipe += s5 - s4
             frames += 1

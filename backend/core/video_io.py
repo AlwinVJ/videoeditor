@@ -3,6 +3,7 @@ from pathlib import Path
 import shutil
 import time
 import cv2
+import numpy as np
 
 # Clamp OpenCV internal thread pool to 1 thread to avoid host oversubscription on cloud containers
 cv2.setNumThreads(1)
@@ -135,16 +136,38 @@ def process_video(
         frame_count = 0
         update_interval = max(1, total_frames // 100) if total_frames > 0 else 5
 
+        # Reusable preallocated frame buffers prevent multi-MB per-frame heap churn
+        decode_buf = None
+        resize_buf = (
+            np.empty((target_h, target_w, 3), dtype=np.uint8) if needs_resize else None
+        )
+        out_buf = (
+            np.empty((target_h, target_w, 3), dtype=np.uint8)
+            if effect != "none"
+            else None
+        )
+
         # Stream processed frames directly into FFmpeg stdin with zero-copy memoryview
         while True:
-            ret, frame = cap.read()
-            if not ret or frame is None:
-                break
+            if decode_buf is None:
+                ret, frame = cap.read()
+                if not ret or frame is None:
+                    break
+                decode_buf = frame
+            else:
+                if not cap.grab():
+                    break
+                ret, frame = cap.retrieve(decode_buf)
+                if not ret or frame is None:
+                    break
 
             if needs_resize:
-                frame = cv2.resize(frame, (target_w, target_h), interpolation=cv2.INTER_LINEAR)
+                cv2.resize(frame, (target_w, target_h), dst=resize_buf, interpolation=cv2.INTER_LINEAR)
+                work_frame = resize_buf
+            else:
+                work_frame = frame
 
-            processed_frame = segmenter.process_frame(frame)
+            processed_frame = segmenter.process_frame(work_frame, out=out_buf)
 
             try:
                 # Zero-copy memoryview write avoids allocating large temporary Python byte buffers
