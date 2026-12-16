@@ -1,7 +1,11 @@
+import { useState } from "react";
 import { Link } from "react-router-dom";
-import { ArrowRight, ArrowUpRight } from "lucide-react";
+import { AlertTriangle, ArrowRight, ArrowUpRight } from "lucide-react";
 import { AideoSymbol } from "@/components/common/AideoLogo";
 import { Button } from "@/components/common/Button";
+import { ConfirmDialog } from "@/components/common/ConfirmDialog";
+import { useResetEntireWorkspace } from "@/hooks/useWorkflowHandlers";
+import { useAppStore } from "@/store/useAppStore";
 
 interface CapabilityItem {
   number: string;
@@ -92,6 +96,20 @@ const WORKFLOW_STEPS = [
 ] as const;
 
 export function AboutPage() {
+  const { resetEntireWorkspace } = useResetEntireWorkspace();
+  const [resetConfirmOpen, setResetConfirmOpen] = useState(false);
+  const [tooltipVisible, setTooltipVisible] = useState(false);
+  const { workspaceResetting, workspaceResetError, setWorkspaceResetState } = useAppStore();
+
+  const handleConfirmResetWorkspace = async () => {
+    try {
+      await resetEntireWorkspace();
+      setResetConfirmOpen(false);
+    } catch {
+      // Partial or storage failure stays visible in ConfirmDialog for safe retry
+    }
+  };
+
   return (
     <div className="space-y-14 pb-8">
       {/* Editorial Opening */}
@@ -185,6 +203,79 @@ export function AboutPage() {
           </Link>
         </div>
       </section>
+
+      {/* Workspace Reset Section */}
+      <section className="rounded-2xl border border-red-500/25 bg-[#120E0D] px-6 py-6 sm:px-8">
+        <div className="flex flex-col items-start justify-between gap-5 sm:flex-row sm:items-center">
+          <div className="space-y-1.5">
+            <div className="font-mono text-[11px] uppercase tracking-[0.2em] text-red-400">
+              WORKSPACE MANAGEMENT
+            </div>
+            <h2 className="font-editorial text-2xl text-[#F2EEE8]">
+              Complete Workspace Reset
+            </h2>
+            <p className="max-w-xl text-xs leading-relaxed text-[#A49B91]">
+              Permanently remove all uploaded videos, generated outputs, active jobs, and temporary
+              workspace data to start completely fresh.
+            </p>
+          </div>
+
+          <div
+            className="relative inline-block shrink-0"
+            onMouseEnter={() => setTooltipVisible(true)}
+            onMouseLeave={() => setTooltipVisible(false)}
+          >
+            <Button
+              variant="destructive"
+              size="md"
+              disabled={workspaceResetting}
+              aria-describedby="reset-workspace-warning-tooltip"
+              onFocus={() => setTooltipVisible(true)}
+              onBlur={() => setTooltipVisible(false)}
+              onClick={() => {
+                setWorkspaceResetState({ workspaceResetError: null });
+                setResetConfirmOpen(true);
+              }}
+              className="rounded-lg bg-red-600 text-white hover:bg-red-700"
+            >
+              <AlertTriangle className="h-4 w-4" />
+              Reset Workspace
+            </Button>
+
+            {tooltipVisible && (
+              <div
+                id="reset-workspace-warning-tooltip"
+                role="tooltip"
+                className="absolute bottom-full right-0 z-40 mb-2.5 w-80 max-w-[calc(100vw-3rem)] rounded-lg border border-red-500/40 bg-[#1B1210] p-3 text-xs leading-relaxed text-red-100 shadow-2xl"
+              >
+                Warning: This action permanently deletes your stored videos, processing jobs,
+                generated outputs, and workspace data. All processing will be lost, and you will
+                need to start again from the beginning.
+              </div>
+            )}
+          </div>
+        </div>
+      </section>
+
+      <ConfirmDialog
+        open={resetConfirmOpen}
+        title="Reset Entire Workspace?"
+        description="This action will permanently delete your uploaded videos, processed videos, generated files, active processing jobs, and associated workspace data from cloud storage. This action cannot be undone."
+        confirmLabel="Reset Everything"
+        confirmingLabel="Resetting..."
+        cancelLabel="Cancel"
+        confirmVariant="destructive"
+        requireConfirmText="RESET"
+        confirmInputLabel="Type RESET before confirming"
+        confirmPlaceholder="RESET"
+        confirming={workspaceResetting}
+        errorMessage={workspaceResetError}
+        onCancel={() => {
+          setWorkspaceResetState({ workspaceResetError: null });
+          setResetConfirmOpen(false);
+        }}
+        onConfirm={handleConfirmResetWorkspace}
+      />
     </div>
   );
 }

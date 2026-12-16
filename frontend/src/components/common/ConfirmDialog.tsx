@@ -1,4 +1,4 @@
-import { useEffect } from "react";
+import { useEffect, useState } from "react";
 import { AlertTriangle, Loader2, Trash2, X } from "lucide-react";
 import { Button } from "@/components/common/Button";
 
@@ -7,7 +7,12 @@ export interface ConfirmDialogProps {
   title?: string;
   description?: string;
   confirmLabel?: string;
+  confirmingLabel?: string;
   cancelLabel?: string;
+  confirmVariant?: "danger" | "destructive";
+  requireConfirmText?: string;
+  confirmInputLabel?: string;
+  confirmPlaceholder?: string;
   confirming?: boolean;
   errorMessage?: string | null;
   onCancel: () => void;
@@ -19,14 +24,25 @@ export function ConfirmDialog({
   title = "Clear Current Video?",
   description = "This will permanently delete the original video, processed output, and associated files from cloud storage. This action cannot be undone.",
   confirmLabel = "Delete Video",
+  confirmingLabel = "Deleting...",
   cancelLabel = "Cancel",
+  confirmVariant = "danger",
+  requireConfirmText,
+  confirmInputLabel,
+  confirmPlaceholder,
   confirming = false,
   errorMessage = null,
   onCancel,
   onConfirm,
 }: ConfirmDialogProps) {
+  const [typedConfirmation, setTypedConfirmation] = useState("");
+
   useEffect(() => {
-    if (!open) return;
+    if (!open) {
+      setTypedConfirmation("");
+      return;
+    }
+    setTypedConfirmation("");
     const handleKeyDown = (e: KeyboardEvent) => {
       if (e.key === "Escape" && !confirming) {
         onCancel();
@@ -37,6 +53,9 @@ export function ConfirmDialog({
   }, [open, confirming, onCancel]);
 
   if (!open) return null;
+
+  const requiresText = Boolean(requireConfirmText);
+  const textMatches = !requiresText || typedConfirmation.trim() === requireConfirmText;
 
   return (
     <div
@@ -79,6 +98,26 @@ export function ConfirmDialog({
           </div>
         </div>
 
+        {requiresText && (
+          <div className="mt-4 space-y-1.5">
+            <label
+              htmlFor="confirm-dialog-type-input"
+              className="block text-xs font-medium text-[#D9D0C5]"
+            >
+              {confirmInputLabel || `Type ${requireConfirmText} to enable confirmation`}
+            </label>
+            <input
+              id="confirm-dialog-type-input"
+              type="text"
+              value={typedConfirmation}
+              disabled={confirming}
+              placeholder={confirmPlaceholder || requireConfirmText}
+              onChange={(e) => setTypedConfirmation(e.target.value)}
+              className="h-9 w-full rounded-lg border border-[#322B26] bg-[#0D0B09] px-3 font-mono text-sm text-[#F2EEE8] placeholder-[#6E665E] focus:border-red-500 focus:outline-none focus:ring-1 focus:ring-red-500 disabled:opacity-50"
+            />
+          </div>
+        )}
+
         {errorMessage && (
           <div
             role="alert"
@@ -92,11 +131,16 @@ export function ConfirmDialog({
           <Button variant="outline" size="sm" disabled={confirming} onClick={onCancel}>
             {cancelLabel}
           </Button>
-          <Button variant="danger" size="sm" disabled={confirming} onClick={onConfirm}>
+          <Button
+            variant={confirmVariant}
+            size="sm"
+            disabled={confirming || !textMatches}
+            onClick={onConfirm}
+          >
             {confirming ? (
               <>
                 <Loader2 className="h-3.5 w-3.5 animate-spin" />
-                Deleting...
+                {confirmingLabel}
               </>
             ) : (
               <>
