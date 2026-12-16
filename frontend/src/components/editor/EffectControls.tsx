@@ -48,12 +48,11 @@ const EFFECT_CARDS: {
   },
 ];
 
-const BLUR_INDEX_TO_LEVEL: BlurLevel[] = ["light", "medium", "strong"];
-const BLUR_LEVEL_TO_PCT: Record<BlurLevel, string> = {
-  light: "25%",
-  medium: "55%",
-  strong: "95%",
-};
+const BLUR_OPTIONS: { value: BlurLevel; label: string }[] = [
+  { value: "light", label: "Light" },
+  { value: "medium", label: "Medium" },
+  { value: "strong", label: "Strong" },
+];
 
 function OptionThumb({ kind }: { kind: "original" | "blur" | "white" | "custom" }) {
   const bg =
@@ -97,8 +96,6 @@ export function EffectControls({
   onBackgroundImageSelected,
   onBackgroundImageClear,
 }: EffectControlsProps) {
-  const sliderIndex = Math.max(0, BLUR_INDEX_TO_LEVEL.indexOf(blurLevel));
-
   return (
     <div className="space-y-6">
       <div className="space-y-3">
@@ -159,44 +156,35 @@ export function EffectControls({
                 </button>
 
                 {opt.value === "blur" && active && (
-                  <div className="space-y-2 rounded-lg border border-[#241F1B] bg-[#14110E] p-3">
+                  <div className="space-y-2.5 rounded-lg border border-[#241F1B] bg-[#14110E] p-3">
                     <div className="flex items-center justify-between text-xs">
                       <span className="text-[#A49B91]">Blur strength</span>
-                      <span className="font-mono text-[#F2EEE8]">
-                        {BLUR_LEVEL_TO_PCT[blurLevel]}
-                      </span>
                     </div>
-                    <input
-                      type="range"
+                    <div
+                      role="group"
                       aria-label="Blur Strength"
-                      min={0}
-                      max={2}
-                      step={1}
-                      value={sliderIndex}
-                      disabled={disabled}
-                      onChange={(e) => {
-                        const lvl = BLUR_INDEX_TO_LEVEL[Number(e.target.value)] || "medium";
-                        onBlurLevelChange(lvl);
-                      }}
-                      className="h-1 w-full cursor-pointer appearance-none rounded-full bg-[#29231F] accent-[#FF8847]"
-                    />
-                    <div className="grid grid-cols-3 gap-1.5 pt-1">
-                      {BLUR_INDEX_TO_LEVEL.map((lvl) => (
-                        <button
-                          key={lvl}
-                          type="button"
-                          disabled={disabled}
-                          onClick={() => onBlurLevelChange(lvl)}
-                          className={cn(
-                            "rounded-md py-1 text-[11px] font-medium capitalize transition-colors",
-                            blurLevel === lvl
-                              ? "bg-[#FF8847]/20 text-[#FF8847]"
-                              : "text-[#8C8277] hover:text-[#F2EEE8]"
-                          )}
-                        >
-                          {lvl}
-                        </button>
-                      ))}
+                      className="grid grid-cols-3 gap-2"
+                    >
+                      {BLUR_OPTIONS.map((option) => {
+                        const selected = blurLevel === option.value;
+                        return (
+                          <button
+                            key={option.value}
+                            type="button"
+                            disabled={disabled}
+                            aria-pressed={selected}
+                            onClick={() => onBlurLevelChange(option.value)}
+                            className={cn(
+                              "flex h-9 w-full items-center justify-center rounded-lg border px-2 text-xs transition-colors focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[#FF8847] focus-visible:ring-offset-1 focus-visible:ring-offset-[#14110E] disabled:pointer-events-none disabled:opacity-45",
+                              selected
+                                ? "border-[#FF8847] bg-[#FF8847]/15 font-semibold text-[#F2EEE8]"
+                                : "border-[#29231F] bg-[#12100E] font-medium text-[#A49B91] hover:border-[#3A312B] hover:text-[#F2EEE8]"
+                            )}
+                          >
+                            {option.label}
+                          </button>
+                        );
+                      })}
                     </div>
                   </div>
                 )}
