@@ -26,9 +26,14 @@ def _stream_stored_video(
     range_header: Optional[str],
     as_attachment: bool,
     video_service: VideoService,
+    processing_service: Optional[ProcessingService] = None,
 ) -> Response:
     try:
+        if processing_service is not None:
+            processing_service.assert_video_ready_for_delivery(video_id)
         target = video_service.resolve_stream_target(video_id)
+    except WorkspaceDeletionConflictError as exc:
+        raise HTTPException(status_code=status.HTTP_409_CONFLICT, detail=str(exc)) from exc
     except (KeyError, StorageNotFoundError) as exc:
         raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail=str(exc)) from exc
     except StoragePermissionError as exc:
@@ -141,6 +146,7 @@ def stream_video(
     request: Request,
     range_header: Optional[str] = Header(default=None, alias="Range"),
     video_service: VideoService = Depends(get_video_service),
+    processing_service: ProcessingService = Depends(get_processing_service),
 ) -> Response:
     return _stream_stored_video(
         video_id=video_id,
@@ -148,6 +154,7 @@ def stream_video(
         range_header=range_header,
         as_attachment=False,
         video_service=video_service,
+        processing_service=processing_service,
     )
 
 
@@ -159,10 +166,14 @@ def stream_video(
 def get_video_download_url(
     video_id: str,
     video_service: VideoService = Depends(get_video_service),
+    processing_service: ProcessingService = Depends(get_processing_service),
 ) -> DownloadUrlResponse:
     try:
+        processing_service.assert_video_ready_for_delivery(video_id)
         res = video_service.get_download_url(video_id)
         return DownloadUrlResponse(**res)
+    except WorkspaceDeletionConflictError as exc:
+        raise HTTPException(status_code=status.HTTP_409_CONFLICT, detail=str(exc)) from exc
     except (KeyError, StorageNotFoundError) as exc:
         raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail=str(exc)) from exc
     except StoragePermissionError as exc:
@@ -181,6 +192,7 @@ def download_video_file(
     request: Request,
     range_header: Optional[str] = Header(default=None, alias="Range"),
     video_service: VideoService = Depends(get_video_service),
+    processing_service: ProcessingService = Depends(get_processing_service),
 ) -> Response:
     return _stream_stored_video(
         video_id=video_id,
@@ -188,6 +200,7 @@ def download_video_file(
         range_header=range_header,
         as_attachment=True,
         video_service=video_service,
+        processing_service=processing_service,
     )
 
 

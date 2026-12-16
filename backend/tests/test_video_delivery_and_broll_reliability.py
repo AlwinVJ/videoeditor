@@ -5,7 +5,12 @@ import urllib.error
 from pathlib import Path
 from unittest.mock import patch
 
-from core.pipeline import compose_broll_video, compose_mixed_media_video, download_stock_clip
+from core.pipeline import (
+    compose_broll_video,
+    compose_mixed_media_video,
+    download_stock_clip,
+    resolve_placement_overlaps,
+)
 from core.stock import _pixabay_get_json
 from core.video_io import process_video, validate_video_file
 from services.video_service import VideoRecord
@@ -336,3 +341,83 @@ def test_real_ffmpeg_processing_broll_and_combined_combinations(test_context, tm
     mixed_meta = validate_video_file(mixed, check_decode=True)
     assert mixed_meta["has_faststart"] is True
     assert mixed_meta["duration"] >= 3.0
+
+    # 4. Passthrough without face blur or B-roll (Disabled/Disabled combination)
+    passthrough = tmp_path / "passthrough.mp4"
+    process_video(sample_video, passthrough, effect="none")
+    pt_meta = validate_video_file(passthrough, check_decode=True)
+    assert pt_meta["codec"] == "h264"
+    assert pt_meta["has_faststart"] is True
+
+
+def test_corrupt_source_rejection_timeline_bounds_and_incomplete_delivery_guard(test_context, tmp_path):
+    import pytest
+    from core.stock import calculate_clip_placements
+    from services.processing_service import JobStatus
+
+    client = test_context["client"]
+    proc_svc = test_context["proc_svc"]
+    video_svc = test_context["video_svc"]
+    objects = test_context["objects"]
+
+    # 1. Corrupt source video rejected cleanly before B-roll asset downloads run
+    bad_src = tmp_path / "corrupt_src.mp4"
+    bad_src.write_bytes(b"corrupt_not_mp4")
+    with pytest.raises((ValueError, RuntimeError)):
+        compose_broll_video(
+            bad_src,
+            [{"clip": {"id": 1, "local_path": str(test_context["sample_video"])}, "start": 0.0, "end": 1.0}],
+            tmp_path / "should_not_exist.mp4",
+            tmp_path / "clips",
+        )
+
+    # 2. Overlapping & out-of-bounds B-roll placements stay bounded strictly within [0, total_duration]
+    overlapped = resolve_placement_overlaps(
+        [
+            {"clip": {"id": 1}, "start": 0.0, "end": 2.0},
+            {"clip": {"id": 2}, "start": 0.0, "end": 2.0},
+            {"clip": {"id": 3}, "start": 1.95, "end": 4.0},
+        ],
+        total_duration=2.0,
+    )
+    assert len(overlapped) == 3
+    for idx, p in enumerate(overlapped):
+        assert 0.0 <= p["start"] < p["end"] <= 2.0
+        if idx > 0:
+            assert p["start"] >= overlapped[idx - 1]["end"] - 0.01
+
+    placements = calculate_clip_placements(
+        [{"id": 10, "keyword": "coffee", "duration": 4.0}, {"id": 11, "keyword": "coffee", "duration": 4.0}],
+        [{"start": 0.0, "end": 2.0, "text": "Fresh coffee beans"}],
+        total_duration=2.0,
+    )
+    assert len(placements) == 2
+    assert placements[0]["end"] <= placements[1]["start"]
+
+    # 3. Incomplete output job cannot be delivered via /download or /stream
+    vid_id = "vid_incomp_out"
+    obj_key = "processed/job_incomp/output.mp4"
+    objects[obj_key] = {"size": 1024, "content_type": "video/mp4", "bytes": b"placeholder"}
+    video_svc.save_record(
+        VideoRecord(
+            video_id=vid_id,
+            object_key=obj_key,
+            filename="processed_sample.mp4",
+            download_filename="processed_sample.mp4",
+            content_type="video/mp4",
+            size_bytes=1024,
+            is_processed=True,
+        )
+    )
+    job = proc_svc.create_job("video_effect", "vid_src_any", "Uploading...")
+    proc_svc.update_job(
+        job.job_id,
+        status=JobStatus.PROCESSING,
+        stage="uploading",
+        output_video_id=vid_id,
+        output_persisted=False,
+    )
+
+    assert client.get(f"/api/videos/{vid_id}/download").status_code == 409
+    assert client.get(f"/api/videos/{vid_id}/download/file").status_code == 409
+    assert client.get(f"/api/videos/{vid_id}/stream").status_code == 409

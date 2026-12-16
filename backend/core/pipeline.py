@@ -470,6 +470,15 @@ def resolve_placement_overlaps(
         return placements
 
     resolved = copy.deepcopy(placements)
+
+    # Pre-clamp inputs within [0.0, total_duration] so overlap partitioning stays bounded
+    if total_duration and total_duration > 0:
+        for p in resolved:
+            s = max(0.0, min(float(p.get("start", 0.0)), max(0.0, total_duration - 0.1)))
+            e = max(round(s + 0.1, 2), min(float(p.get("end", 0.0)), total_duration))
+            p["start"] = round(s, 2)
+            p["end"] = round(min(e, total_duration), 2)
+
     resolved.sort(key=lambda x: (float(x.get("start", 0.0)), float(x.get("end", 0.0))))
 
     # Pass 1: Cluster placements with identical/near-identical start times (< 0.05s)
@@ -486,12 +495,14 @@ def resolve_placement_overlaps(
         cluster_size = j - i
         if cluster_size > 1:
             span_dur = max(0.1 * cluster_size, c_end - c_start)
+            if total_duration and total_duration > 0:
+                span_dur = min(span_dur, total_duration - c_start)
             step = span_dur / cluster_size
             for k_idx in range(cluster_size):
                 s_k = round(c_start + (k_idx * step), 2)
                 e_k = round(c_start + ((k_idx + 1) * step), 2)
                 if e_k <= s_k:
-                    e_k = round(s_k + 0.1, 2)
+                    e_k = round(s_k + 0.05, 2)
                 resolved[i + k_idx]["start"] = s_k
                 resolved[i + k_idx]["end"] = e_k
             i = j
@@ -513,12 +524,6 @@ def resolve_placement_overlaps(
                 resolved[i]["end"] = mid
                 resolved[i + 1]["start"] = mid
                 resolved[i + 1]["end"] = round(curr_e, 2)
-
-    # Pass 3: Clamp to total_duration if provided
-    if total_duration and total_duration > 0:
-        for p in resolved:
-            p["start"] = max(0.0, min(float(p["start"]), total_duration))
-            p["end"] = max(round(float(p["start"]) + 0.1, 2), min(float(p["end"]), total_duration))
 
     return resolved
 
@@ -570,7 +575,7 @@ def compose_broll_video(
     if progress_callback:
         progress_callback(0.05, "Analyzing original video metadata...")
 
-    meta = get_video_metadata(orig_path)
+    meta = validate_video_file(orig_path, check_decode=True)
     orig_w = int(meta.get("width") or 1280)
     orig_h = int(meta.get("height") or 720)
     safe_fps = max(5.0, min(60.0, float(meta.get("fps") or 24.0)))
@@ -708,7 +713,7 @@ def compose_broll_video(
     cmd.extend([
         "-filter_complex", filter_complex,
         "-map", "[outv]",
-        "-map", "0:a?",           # Preserve original audio stream if present
+        "-map", "0:a:0?",         # Preserve primary original audio stream if present
         "-c:v", "libx264",
         "-preset", "ultrafast",   # Fast render for interactive web UI
         "-crf", "23",
@@ -809,7 +814,7 @@ def compose_mixed_media_video(
     if progress_callback:
         progress_callback(0.08, "Preparing media and analyzing original video...")
 
-    meta = get_video_metadata(orig_path)
+    meta = validate_video_file(orig_path, check_decode=True)
     orig_w = int(meta.get("width") or 1280)
     orig_h = int(meta.get("height") or 720)
     orig_fps = max(5.0, min(60.0, float(meta.get("fps") or 24.0)))

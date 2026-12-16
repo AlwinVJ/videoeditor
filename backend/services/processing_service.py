@@ -444,6 +444,24 @@ class ProcessingService:
             raise KeyError(f"Processing job '{job_id}' was not found.")
         return rec
 
+    def assert_video_ready_for_delivery(self, video_id: str) -> None:
+        """
+        Ensure a generated output video belongs to a completed, persisted job
+        before issuing preview or download responses. Uploaded source videos with no
+        output job remain downloadable once verified in storage.
+        """
+        with self._lock:
+            matched = [rec for rec in self._jobs.values() if rec.output_video_id == video_id]
+        if not matched:
+            return
+        matched.sort(key=lambda r: r.updated_at, reverse=True)
+        latest = matched[0]
+        if latest.status != JobStatus.COMPLETED or not latest.output_persisted:
+            raise WorkspaceDeletionConflictError(
+                latest.delivery_error
+                or "Processed video output is not ready for delivery yet."
+            )
+
     def get_latest_job_for_video(
         self,
         video_id: str,

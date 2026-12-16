@@ -105,9 +105,11 @@ class TranscriptionAndBrollService:
                 api_key=self.settings.GROQ_API_KEY,
             )
 
+            self.processing_service.cleanup_job_dir(job_dir)
             self.processing_service.update_job(
                 job_id,
                 status=JobStatus.COMPLETED,
+                stage="completed",
                 progress=100,
                 message=f"Transcription complete ({len(segments)} segments).",
                 segments=segments,
@@ -116,17 +118,21 @@ class TranscriptionAndBrollService:
 
         except Exception as exc:
             logger.exception("Transcription failed for job=%s: %s", job_id, exc)
+            if job_dir is not None:
+                self.processing_service.cleanup_job_dir(job_dir)
             self.processing_service.update_job(
                 job_id,
                 status=JobStatus.FAILED,
+                stage="failed",
                 message="Transcription failed.",
                 error=str(exc),
+                can_retry_from_source=True,
             )
         finally:
-            if acquired:
-                self.processing_service._concurrency_semaphore.release()
             if job_dir is not None:
                 self.processing_service.cleanup_job_dir(job_dir)
+            if acquired:
+                self.processing_service._concurrency_semaphore.release()
 
     def generate_keywords(self, transcript: List[Dict[str, Any]]) -> List[str]:
         return generate_keywords_from_transcript(
