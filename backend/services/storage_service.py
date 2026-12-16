@@ -67,6 +67,10 @@ class StorageUnavailableError(RuntimeError):
     """Raised when Backblaze B2 is temporarily unreachable or unavailable."""
 
 
+class StorageRangeError(ValueError):
+    """Raised when an HTTP byte Range request is invalid or unsatisfiable."""
+
+
 class B2StorageService:
     """
     Backblaze B2 S3-compatible object storage service.
@@ -712,6 +716,79 @@ class B2StorageService:
         except BotoCoreError as exc:
             logger.error("download_file BotoCoreError for key=%s: %s", validated_key, exc)
             raise RuntimeError("Cloud storage connection error during file download.") from exc
+
+    def open_object_stream(
+        self,
+        object_key: str,
+        *,
+        byte_range: Optional[str] = None,
+    ) -> Dict[str, Any]:
+        """
+        Open a streaming S3/B2 object reader without buffering the full object in memory.
+        Supports optional S3 byte-range fetches (e.g. 'bytes=0-1048575').
+        """
+        validated_key = self.validate_object_key(object_key)
+        params: Dict[str, Any] = {
+            "Bucket": self.bucket_name,
+            "Key": validated_key,
+        }
+        if byte_range:
+            params["Range"] = byte_range
+
+        try:
+            resp = self.transfer_client.get_object(**params)
+            body = resp.get("Body") if isinstance(resp, dict) else None
+            if body is None:
+                raise StorageNotFoundError(
+                    f"Cloud object '{validated_key}' stream body was unavailable."
+                )
+            return resp
+        except ClientError as exc:
+            err_info = exc.response.get("Error", {}) if isinstance(exc.response, dict) else {}
+            code = str(err_info.get("Code", ""))
+            http_status = (
+                exc.response.get("ResponseMetadata", {}).get("HTTPStatusCode")
+                if isinstance(exc.response, dict)
+                else None
+            )
+            if code in {"404", "NoSuchKey", "NotFound"} or http_status == 404:
+                raise StorageNotFoundError(
+                    f"Uploaded object '{validated_key}' was not found in storage."
+                ) from exc
+            if code in {"416", "InvalidRange"} or http_status == 416:
+                raise StorageRangeError("Requested byte range is outside object bounds.") from exc
+            if code in {"AccessDenied", "Forbidden", "403"} or http_status == 403:
+                raise StoragePermissionError(
+                    "Cloud storage denied permission while streaming the requested video."
+                ) from exc
+            logger.error("open_object_stream failed for key=%s: %s", validated_key, exc)
+            raise RuntimeError("Failed to stream object from cloud storage.") from exc
+        except BotoCoreError as exc:
+            logger.error("open_object_stream BotoCoreError for key=%s: %s", validated_key, exc)
+            raise StorageUnavailableError(
+                "Cloud storage connection interrupted while streaming video."
+            ) from exc
+
+    @staticmethod
+    def iter_object_chunks(body: Any, chunk_size: int = 65536):
+        """Yield fixed-size byte chunks from an S3 StreamingBody and guarantee closure."""
+        try:
+            if hasattr(body, "iter_chunks"):
+                for chunk in body.iter_chunks(chunk_size=chunk_size):
+                    if chunk:
+                        yield chunk
+            else:
+                while True:
+                    chunk = body.read(chunk_size)
+                    if not chunk:
+                        break
+                    yield chunk
+        finally:
+            try:
+                if hasattr(body, "close"):
+                    body.close()
+            except Exception:
+                pass
 
     def upload_file_verified(
         self,

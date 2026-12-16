@@ -10,6 +10,7 @@ import { BrollPage } from "@/pages/BrollPage";
 import { PreviewPage } from "@/pages/PreviewPage";
 import { AboutPage } from "@/pages/AboutPage";
 import { ErrorBoundary } from "@/components/common/ErrorBoundary";
+import { VideoPlayer } from "@/components/preview/VideoPlayer";
 import { NotFoundPage } from "@/pages/NotFoundPage";
 import axios from "axios";
 import { apiClient, classifyApiConnectionError, extractApiErrorMessage } from "@/services/apiClient";
@@ -1526,5 +1527,96 @@ describe("AIdeo Frontend Application", () => {
       expect(window.localStorage.getItem(WORKSPACE_STORAGE_KEY)).toBeNull();
       expect(screen.getByText(/Workspace reset completed/i)).toBeInTheDocument();
     });
+  });
+
+  it("recovers VideoPlayer preview from MediaError via bounded /stream fallback and Refresh Stream URL", async () => {
+    const onRefresh = vi.fn().mockResolvedValue(undefined);
+    const { container } = render(
+      <VideoPlayer
+        src="https://b2.example.com/processed.mp4"
+        videoId="vid_stream_ui"
+        badgeLabel="PROCESSED"
+        onRefreshUrl={onRefresh}
+      />
+    );
+
+    const video1 = container.querySelector("video") as HTMLVideoElement;
+    expect(video1?.getAttribute("src")).toBe("https://b2.example.com/processed.mp4");
+
+    // Step 1: external B2 stream fails -> switches cleanly to backend Range /stream without triggering reprocessing
+    Object.defineProperty(video1, "error", { value: { code: 4 }, configurable: true });
+    fireEvent.error(video1);
+
+    await waitFor(() => {
+      const switched = container.querySelector("video") as HTMLVideoElement;
+      expect(switched?.getAttribute("src")).toContain("/api/videos/vid_stream_ui/stream");
+    });
+    expect(onRefresh).not.toHaveBeenCalled();
+
+    // Step 2: if /stream fails once, bounded auto-refresh runs once and stops on further errors (no infinite loop)
+    const video2 = container.querySelector("video") as HTMLVideoElement;
+    Object.defineProperty(video2, "error", { value: { code: 2 }, configurable: true });
+    fireEvent.error(video2);
+
+    await waitFor(() => {
+      expect(onRefresh).toHaveBeenCalledTimes(1);
+    });
+
+    const video3 = container.querySelector("video") as HTMLVideoElement;
+    Object.defineProperty(video3, "error", { value: { code: 2 }, configurable: true });
+    fireEvent.error(video3);
+
+    await waitFor(() => {
+      expect(screen.getByText(/Network interruption prevented video streaming/i)).toBeInTheDocument();
+    });
+
+    const refreshBtn = screen.getByRole("button", { name: /Refresh Stream URL/i });
+    fireEvent.click(refreshBtn);
+    await waitFor(() => {
+      expect(onRefresh).toHaveBeenCalledTimes(2);
+      const recovered = container.querySelector("video") as HTMLVideoElement;
+      expect(recovered?.getAttribute("src")).toContain("/api/videos/vid_stream_ui/stream?t=");
+    });
+  });
+
+  it("handles downloadVideoAsset fallback to /download/file when direct B2 URL fails HEAD and throws if both fail", async () => {
+    const fetchSpy = vi
+      .fn()
+      .mockResolvedValueOnce({ ok: false, status: 403 } as Response)
+      .mockResolvedValueOnce({ ok: true, status: 200 } as Response);
+    vi.stubGlobal("fetch", fetchSpy);
+
+    const clickSpy = vi.spyOn(HTMLAnchorElement.prototype, "click").mockImplementation(() => {});
+    const origApiBase = import.meta.env.VITE_API_BASE_URL;
+    import.meta.env.VITE_API_BASE_URL = "http://localhost:8000";
+
+    try {
+      await videoService.downloadVideoAsset({
+        video_id: "vid_dl_fb",
+        download_url: "https://b2.example.com/signed.mp4",
+        download_path: "/api/videos/vid_dl_fb/download/file",
+        filename: "processed_demo.mp4",
+        content_type: "video/mp4",
+        expires_in_seconds: 900,
+      });
+      expect(clickSpy).toHaveBeenCalledTimes(1);
+      expect(fetchSpy).toHaveBeenCalledTimes(2);
+      expect(fetchSpy.mock.calls[1]?.[0]).toBe("http://localhost:8000/api/videos/vid_dl_fb/download/file");
+
+      fetchSpy.mockResolvedValue({ ok: false, status: 404 } as Response);
+      await expect(
+        videoService.downloadVideoAsset({
+          video_id: "vid_dl_fb",
+          download_url: "https://b2.example.com/signed.mp4",
+          download_path: "/api/videos/vid_dl_fb/download/file",
+          filename: "processed_demo.mp4",
+          content_type: "video/mp4",
+          expires_in_seconds: 900,
+        })
+      ).rejects.toThrow(/unavailable for download/i);
+    } finally {
+      import.meta.env.VITE_API_BASE_URL = origApiBase;
+      vi.unstubAllGlobals();
+    }
   });
 });

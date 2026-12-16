@@ -251,10 +251,17 @@ def build_resource_limits(settings: Settings) -> ResourceLimits:
     summary="Lightweight backend liveness ping without external service checks",
 )
 def health_ping(settings: Settings = Depends(get_app_settings)) -> Dict[str, Any]:
+    git_commit = (
+        os.environ.get("RENDER_GIT_COMMIT")
+        or os.environ.get("GIT_COMMIT_SHA")
+        or None
+    )
     return {
         "status": "ok",
         "service": settings.APP_NAME,
         "environment": settings.APP_ENV,
+        "release_version": "2.0.0",
+        "git_commit": git_commit,
         "checked_at": _utc_now_iso(),
     }
 

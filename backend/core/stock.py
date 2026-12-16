@@ -1,12 +1,16 @@
 import json
+import logging
 import re
 import socket
+import time
 import urllib.error
 import urllib.parse
 import urllib.request
 from typing import Any, Callable, Dict, List, Optional, Tuple
 
 from core.config import get_pixabay_api_key
+
+logger = logging.getLogger("aideo.stock")
 
 PIXABAY_VIDEO_API_URL = "https://pixabay.com/api/videos/"
 PIXABAY_IMAGE_API_URL = "https://pixabay.com/api/"
@@ -357,46 +361,93 @@ def _pixabay_get_json(
     url: str,
     timeout: int = DEFAULT_REQUEST_TIMEOUT,
     error_context: str = "Stock media search failed",
+    max_attempts: int = 3,
+    retry_backoff_seconds: float = 0.6,
 ) -> Dict[str, Any]:
-    """Execute a Pixabay REST GET request with unified auth, rate-limit, and timeout handling."""
-    req = urllib.request.Request(
-        url,
-        headers={"User-Agent": "Mozilla/5.0 (AIdeo/1.0)"},
-    )
-    try:
-        with urllib.request.urlopen(req, timeout=timeout) as response:
-            payload = response.read().decode("utf-8")
-            return json.loads(payload)
-    except urllib.error.HTTPError as e:
-        error_body = ""
-        try:
-            error_body = e.read().decode("utf-8", errors="ignore")
-        except Exception:
-            pass
+    """Execute a Pixabay REST GET request with bounded retries on rate limits, 5xx, and timeouts."""
+    attempts = max(1, int(max_attempts))
+    last_exc: Optional[Exception] = None
 
-        if e.code == 400 and (
-            "invalid or missing" in error_body.lower() or "api key" in error_body.lower()
-        ):
-            raise PermissionError(
-                "Pixabay authentication failed. Please check that your PIXABAY_API_KEY environment variable is valid."
-            ) from e
-        if e.code == 429:
-            raise RuntimeError(
-                "Pixabay API rate limit exceeded. Please wait a moment before trying again."
-            ) from e
-        raise RuntimeError(f"Pixabay API error ({e.code}): {e.reason}") from e
-    except urllib.error.URLError as e:
-        if isinstance(e.reason, socket.timeout):
-            raise TimeoutError("Pixabay API request timed out. Please try again.") from e
-        raise ConnectionError(
-            "Could not connect to Pixabay API. Please verify your internet connection."
-        ) from e
-    except (socket.timeout, TimeoutError) as e:
-        raise TimeoutError("Pixabay API request timed out. Please try again.") from e
-    except json.JSONDecodeError as e:
-        raise RuntimeError(f"Failed to parse Pixabay API response: {str(e)}") from e
-    except Exception as e:
-        raise RuntimeError(f"{error_context}: {str(e)}") from e
+    for attempt in range(1, attempts + 1):
+        req = urllib.request.Request(
+            url,
+            headers={"User-Agent": "Mozilla/5.0 (AIdeo/1.0)"},
+        )
+        try:
+            with urllib.request.urlopen(req, timeout=timeout) as response:
+                payload = response.read().decode("utf-8")
+                return json.loads(payload)
+        except urllib.error.HTTPError as e:
+            error_body = ""
+            try:
+                error_body = e.read().decode("utf-8", errors="ignore")
+            except Exception:
+                pass
+
+            if e.code in {400, 401, 403} and (
+                e.code in {401, 403}
+                or "invalid or missing" in error_body.lower()
+                or "api key" in error_body.lower()
+            ):
+                raise PermissionError(
+                    "Pixabay authentication failed. Please check that your PIXABAY_API_KEY environment variable is valid."
+                ) from e
+
+            is_retryable = e.code in {429, 500, 502, 503, 504}
+            if e.code == 429:
+                last_exc = RuntimeError(
+                    "Pixabay API rate limit exceeded. Please wait a moment before trying again."
+                )
+            else:
+                last_exc = RuntimeError(f"Pixabay API error ({e.code}): {e.reason}")
+
+            if is_retryable and attempt < attempts:
+                delay = retry_backoff_seconds * (2 ** (attempt - 1))
+                retry_after = e.headers.get("Retry-After") if getattr(e, "headers", None) else None
+                if retry_after and str(retry_after).strip().isdigit():
+                    delay = min(3.0, max(delay, float(retry_after)))
+                logger.warning(
+                    "Transient Pixabay HTTP %s on attempt %d/%d; retrying in %.2fs",
+                    e.code,
+                    attempt,
+                    attempts,
+                    delay,
+                )
+                time.sleep(delay)
+                continue
+            raise last_exc from e
+        except urllib.error.URLError as e:
+            if isinstance(e.reason, socket.timeout):
+                last_exc = TimeoutError("Pixabay API request timed out. Please try again.")
+            else:
+                last_exc = ConnectionError(
+                    "Could not connect to Pixabay API. Please verify your internet connection."
+                )
+            if attempt < attempts:
+                delay = retry_backoff_seconds * (2 ** (attempt - 1))
+                logger.warning(
+                    "Transient Pixabay connection error on attempt %d/%d; retrying in %.2fs",
+                    attempt,
+                    attempts,
+                    delay,
+                )
+                time.sleep(delay)
+                continue
+            raise last_exc from e
+        except (socket.timeout, TimeoutError) as e:
+            last_exc = TimeoutError("Pixabay API request timed out. Please try again.")
+            if attempt < attempts:
+                delay = retry_backoff_seconds * (2 ** (attempt - 1))
+                time.sleep(delay)
+                continue
+            raise last_exc from e
+        except json.JSONDecodeError as e:
+            raise RuntimeError(f"Failed to parse Pixabay API response: {str(e)}") from e
+        except Exception as e:
+            raise RuntimeError(f"{error_context}: {str(e)}") from e
+
+    assert last_exc is not None
+    raise last_exc
 
 
 def _resolve_pixabay_query_and_key(
@@ -608,9 +659,20 @@ def _aggregate_keyword_searches(
 
     aggregated_results: List[Dict[str, Any]] = []
     seen_keys = set()
+    last_search_exc: Optional[Exception] = None
+    successful_terms = 0
 
     for term in terms_to_search:
-        items = search_fn(term, api_key, per_keyword_count)
+        try:
+            items = search_fn(term, api_key, per_keyword_count)
+            successful_terms += 1
+        except PermissionError:
+            raise
+        except Exception as exc:
+            last_search_exc = exc
+            logger.warning("Stock search term %r failed cleanly: %s", term, exc)
+            continue
+
         for item in items:
             item_id = item.get("id")
             media_kind = item.get("media_type", "video")
@@ -622,6 +684,9 @@ def _aggregate_keyword_searches(
                     break
         if len(aggregated_results) >= max_results:
             break
+
+    if successful_terms == 0 and last_search_exc is not None:
+        raise last_search_exc
 
     return aggregated_results
 

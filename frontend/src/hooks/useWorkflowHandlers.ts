@@ -13,10 +13,10 @@ import {
 } from "@/services/processingService";
 import {
   deleteStoredVideo,
+  downloadVideoAsset,
   getVideoDetail,
   getVideoDownloadUrl,
   resetCloudWorkspace,
-  triggerFileDownload,
 } from "@/services/videoService";
 import {
   calculatePlacements,
@@ -97,20 +97,38 @@ async function applyProcessingStatusUpdate(jobId: string, latest: Awaited<Return
   });
 
   if (latest.status === "completed" && latest.output_video_id) {
-    const detail = await getVideoDetail(latest.output_video_id);
-    setProcessedVideo({
-      videoId: detail.video_id,
-      objectKey: detail.filename,
-      filename: detail.filename,
-      downloadFilename: detail.download_filename,
-      sizeBytes: detail.size_bytes,
-      contentType: detail.content_type,
-      previewUrl: detail.preview_url,
-      metadata: detail.metadata,
-      isProcessed: true,
-      sourceVideoId: detail.source_video_id,
-      effectApplied: detail.effect_applied,
-    });
+    if (latest.output_persisted === false || latest.preview_available === false) {
+      const msg = latest.delivery_error || "Processed video is unavailable in cloud storage.";
+      logDiagnosticError("processingDelivery", msg, { jobId, outputVideoId: latest.output_video_id });
+      setProcessingState({
+        processingError: GENERIC_ERROR_MESSAGE,
+      });
+      return;
+    }
+    try {
+      const detail = await getVideoDetail(latest.output_video_id);
+      setProcessedVideo({
+        videoId: detail.video_id,
+        objectKey: detail.filename,
+        filename: detail.filename,
+        downloadFilename: detail.download_filename,
+        sizeBytes: detail.size_bytes,
+        contentType: detail.content_type,
+        previewUrl: detail.preview_url,
+        metadata: detail.metadata,
+        isProcessed: true,
+        sourceVideoId: detail.source_video_id,
+        effectApplied: detail.effect_applied,
+      });
+    } catch (err) {
+      if (isTransientConnectionError(err)) {
+        throw err;
+      }
+      logDiagnosticError("processingVideoDetail", err, { jobId, outputVideoId: latest.output_video_id });
+      setProcessingState({
+        processingError: toUserErrorMessage(err, "fetchProcessedVideoDetail"),
+      });
+    }
   }
 }
 
@@ -234,6 +252,17 @@ export async function runResilientBrollPoll(
             brollComposeUploadRetryable: Boolean(latest.upload_retryable),
           });
           if (latest.status === "completed" && latest.output_video_id) {
+            if (latest.output_persisted === false || latest.preview_available === false) {
+              const msg = latest.delivery_error || "Rendered video is unavailable in cloud storage.";
+              logDiagnosticError("brollComposeDelivery", msg, {
+                jobId,
+                outputVideoId: latest.output_video_id,
+              });
+              useAppStore.getState().setBrollComposeState({
+                brollComposeError: GENERIC_ERROR_MESSAGE,
+              });
+              break;
+            }
             const detail = await getVideoDetail(latest.output_video_id);
             useAppStore.getState().setBrollOutputVideo({
               videoId: detail.video_id,
@@ -287,8 +316,14 @@ export async function recoverWorkspaceJobsAndUrls(onBrollComplete?: () => void):
   const state = useAppStore.getState();
   if (!state.isOnline || state.videoDeleting) return;
 
-  // Recover active or orphaned video processing job
-  if (state.processingJobId && (state.processingStatus === "queued" || state.processingStatus === "processing" || state.connectionPaused)) {
+  // Recover active or unhydrated video processing job
+  if (
+    state.processingJobId &&
+    (state.processingStatus === "queued" ||
+      state.processingStatus === "processing" ||
+      state.connectionPaused ||
+      (state.processingStatus === "completed" && !state.processedVideo))
+  ) {
     void runResilientProcessingPoll(state.processingJobId, true);
   } else if (state.sourceVideo && state.processingStatus === "queued" && !state.processingJobId) {
     try {
@@ -305,12 +340,56 @@ export async function recoverWorkspaceJobsAndUrls(onBrollComplete?: () => void):
   }
 
   // Recover active transcription or B-roll composition jobs
-  if (state.brollTranscriptionJobId && (state.brollTranscriptionStatus === "queued" || state.brollTranscriptionStatus === "processing")) {
+  if (
+    state.brollTranscriptionJobId &&
+    (state.brollTranscriptionStatus === "queued" ||
+      state.brollTranscriptionStatus === "processing" ||
+      state.connectionPaused)
+  ) {
     void runResilientBrollPoll(state.brollTranscriptionJobId, "transcription", undefined, true);
   }
-  if (state.brollComposeJobId && (state.brollComposeStatus === "queued" || state.brollComposeStatus === "processing")) {
+  if (
+    state.brollComposeJobId &&
+    (state.brollComposeStatus === "queued" ||
+      state.brollComposeStatus === "processing" ||
+      state.connectionPaused ||
+      (state.brollComposeStatus === "completed" && !state.brollOutputVideo))
+  ) {
     void runResilientBrollPoll(state.brollComposeJobId, "compose", onBrollComplete, true);
   }
+
+  // Silently refresh short-lived preview URLs on reconnect or tab reload when videos exist
+  const refreshIfPresent = async (
+    key: "sourceVideo" | "processedVideo" | "brollTargetVideo" | "brollOutputVideo"
+  ) => {
+    const asset = useAppStore.getState()[key];
+    if (!asset?.videoId) return;
+    try {
+      const detail = await getVideoDetail(asset.videoId);
+      useAppStore.setState((s) => {
+        const cur = s[key];
+        if (!cur || cur.videoId !== asset.videoId) return {};
+        return {
+          [key]: {
+            ...cur,
+            previewUrl: detail.preview_url,
+            metadata: detail.metadata ?? cur.metadata,
+            downloadFilename: detail.download_filename || cur.downloadFilename,
+            sizeBytes: detail.size_bytes || cur.sizeBytes,
+          },
+        };
+      });
+    } catch {
+      // Non-fatal: individual VideoPlayer instances also provide bounded /stream fallback & Refresh
+    }
+  };
+
+  await Promise.allSettled([
+    refreshIfPresent("sourceVideo"),
+    refreshIfPresent("processedVideo"),
+    refreshIfPresent("brollTargetVideo"),
+    refreshIfPresent("brollOutputVideo"),
+  ]);
 }
 
 export function useEditorWorkflow(): EditorActionHandlers {
@@ -588,7 +667,7 @@ export function useEditorWorkflow(): EditorActionHandlers {
     const { processedVideo } = useAppStore.getState();
     if (!processedVideo) return;
     const dl = await getVideoDownloadUrl(processedVideo.videoId);
-    triggerFileDownload(dl.download_url, dl.filename);
+    await downloadVideoAsset(dl);
   }, []);
 
   const onRefreshVideoUrls = useCallback(async () => {
@@ -1099,7 +1178,7 @@ export function useBrollWorkflow(): BrollActionHandlers {
 export function usePreviewWorkflow(): PreviewActionHandlers {
   const onDownloadVideo = useCallback(async (videoId: string) => {
     const dl = await getVideoDownloadUrl(videoId);
-    triggerFileDownload(dl.download_url, dl.filename);
+    await downloadVideoAsset(dl);
   }, []);
 
   const onRefreshPreviewUrls = useCallback(async () => {

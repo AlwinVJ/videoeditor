@@ -19,6 +19,7 @@ import { StatusBanner } from "@/components/common/Alert";
 import { ConfirmDialog } from "@/components/common/ConfirmDialog";
 import { VideoPlayer } from "@/components/preview/VideoPlayer";
 import { useClearVideoWorkspace } from "@/hooks/useWorkflowHandlers";
+import { classifyMediaError, getVideoStreamUrl } from "@/services/videoService";
 import { useAppStore } from "@/store/useAppStore";
 import { cn } from "@/utils/cn";
 import { GENERIC_ERROR_MESSAGE, logDiagnosticError, toUserErrorMessage } from "@/utils/errors";
@@ -33,12 +34,16 @@ export interface PreviewActionHandlers {
 interface CompareVideoStageProps {
   originalUrl: string | null;
   processedUrl: string | null;
+  originalVideoId?: string | null;
+  processedVideoId?: string | null;
   onRefreshUrls?: () => Promise<void>;
 }
 
 function CompareVideoStage({
   originalUrl,
   processedUrl,
+  originalVideoId,
+  processedVideoId,
   onRefreshUrls,
 }: CompareVideoStageProps) {
   const stageRef = useRef<HTMLDivElement | null>(null);
@@ -53,15 +58,30 @@ function CompareVideoStage({
   const [duration, setDuration] = useState(0);
   const [procError, setProcError] = useState(false);
   const [origError, setOrigError] = useState(false);
+  const [procOverrideSrc, setProcOverrideSrc] = useState<string | null>(null);
+  const [origOverrideSrc, setOrigOverrideSrc] = useState<string | null>(null);
+  const [procRecoveryAttempted, setProcRecoveryAttempted] = useState(false);
+  const [origRecoveryAttempted, setOrigRecoveryAttempted] = useState(false);
+  const [procErrorMsg, setProcErrorMsg] = useState(
+    "Processed video preview is unavailable right now."
+  );
   const [refreshing, setRefreshing] = useState(false);
+
+  const activeProcessedUrl = procOverrideSrc ?? processedUrl;
+  const activeOriginalUrl = origOverrideSrc ?? originalUrl;
 
   useEffect(() => {
     setProcError(false);
     setOrigError(false);
+    setProcOverrideSrc(null);
+    setOrigOverrideSrc(null);
+    setProcRecoveryAttempted(false);
+    setOrigRecoveryAttempted(false);
+    setProcErrorMsg("Processed video preview is unavailable right now.");
     setIsPlaying(false);
     setCurrentTime(0);
     setDuration(0);
-  }, [originalUrl, processedUrl]);
+  }, [originalUrl, processedUrl, originalVideoId, processedVideoId]);
 
   useEffect(() => {
     if (!dragging) return;
@@ -133,15 +153,60 @@ function CompareVideoStage({
     }
   };
 
+  const handleProcessedError = (mediaCode?: number | null) => {
+    const classified = classifyMediaError(mediaCode);
+    logDiagnosticError("CompareVideoStage:processedMediaError", new Error(classified.userMessage), {
+      mediaCode: classified.code,
+      kind: classified.kind,
+      videoId: processedVideoId || undefined,
+    });
+    if (processedVideoId && !procRecoveryAttempted) {
+      const streamUrl = getVideoStreamUrl(processedVideoId);
+      if (activeProcessedUrl !== streamUrl) {
+        setProcRecoveryAttempted(true);
+        setProcOverrideSrc(streamUrl);
+        return;
+      }
+    }
+    setProcErrorMsg(classified.userMessage);
+    setProcError(true);
+  };
+
+  const handleOriginalError = (mediaCode?: number | null) => {
+    const classified = classifyMediaError(mediaCode);
+    logDiagnosticError("CompareVideoStage:originalMediaError", new Error(classified.userMessage), {
+      mediaCode: classified.code,
+      kind: classified.kind,
+      videoId: originalVideoId || undefined,
+    });
+    if (originalVideoId && !origRecoveryAttempted) {
+      const streamUrl = getVideoStreamUrl(originalVideoId);
+      if (activeOriginalUrl !== streamUrl) {
+        setOrigRecoveryAttempted(true);
+        setOrigOverrideSrc(streamUrl);
+        return;
+      }
+    }
+    setOrigError(true);
+  };
+
   const handleRefresh = async () => {
-    if (!onRefreshUrls) return;
     setRefreshing(true);
     setProcError(false);
     setOrigError(false);
     try {
-      await onRefreshUrls();
+      if (onRefreshUrls) {
+        await onRefreshUrls();
+      }
+      if (processedVideoId) {
+        setProcOverrideSrc(getVideoStreamUrl(processedVideoId, true));
+      }
+      if (originalVideoId) {
+        setOrigOverrideSrc(getVideoStreamUrl(originalVideoId, true));
+      }
     } catch (err) {
       logDiagnosticError("CompareVideoStage:refreshUrls", err);
+      setProcErrorMsg("Video preview could not be refreshed. Check backend connection and try again.");
       setProcError(true);
     } finally {
       setRefreshing(false);
@@ -155,17 +220,18 @@ function CompareVideoStage({
         className="relative aspect-video w-full overflow-hidden rounded-2xl border border-[#29231F] bg-[#070605] select-none"
       >
         {/* Base Layer: Processed Video */}
-        {processedUrl && !procError ? (
+        {activeProcessedUrl && !procError ? (
           <video
             ref={procRef}
-            key={`proc-${processedUrl}`}
-            src={processedUrl}
+            key={`proc-${activeProcessedUrl}`}
+            src={activeProcessedUrl}
             preload="metadata"
             playsInline
             onLoadedMetadata={(e) => {
               if (Number.isFinite(e.currentTarget.duration)) {
                 setDuration(e.currentTarget.duration);
               }
+              setProcError(false);
             }}
             onTimeUpdate={(e) => {
               setCurrentTime(e.currentTarget.currentTime);
@@ -174,14 +240,14 @@ function CompareVideoStage({
               setIsPlaying(false);
               origRef.current?.pause();
             }}
-            onError={() => setProcError(true)}
+            onError={(e) => handleProcessedError(e.currentTarget.error?.code ?? null)}
             className="h-full w-full bg-black object-contain"
           />
         ) : (
           <div className="flex h-full w-full flex-col items-center justify-center gap-2 text-center text-xs text-[#A49B91]">
             <Film className="h-7 w-7 text-[#7D756C]" />
-            <span>Processed video preview is unavailable right now.</span>
-            {onRefreshUrls && (
+            <span>{procErrorMsg}</span>
+            {(onRefreshUrls || processedVideoId) && (
               <Button variant="outline" size="sm" onClick={handleRefresh} disabled={refreshing}>
                 <RefreshCw className={`h-3.5 w-3.5 ${refreshing ? "animate-spin" : ""}`} />
                 Refresh Stream URL
@@ -191,19 +257,19 @@ function CompareVideoStage({
         )}
 
         {/* Clipped Overlay Layer: Original Video */}
-        {originalUrl && !origError && !procError && (
+        {activeOriginalUrl && !origError && !procError && (
           <div
             style={{ clipPath: `inset(0 ${100 - splitPct}% 0 0)` }}
             className="pointer-events-none absolute inset-0"
           >
             <video
               ref={origRef}
-              key={`orig-${originalUrl}`}
-              src={originalUrl}
+              key={`orig-${activeOriginalUrl}`}
+              src={activeOriginalUrl}
               muted
               preload="metadata"
               playsInline
-              onError={() => setOrigError(true)}
+              onError={(e) => handleOriginalError(e.currentTarget.error?.code ?? null)}
               className="h-full w-full bg-black object-contain"
             />
           </div>
@@ -492,11 +558,14 @@ export function PreviewPage({ handlers }: { handlers?: PreviewActionHandlers }) 
         <CompareVideoStage
           originalUrl={activeOriginal.previewUrl}
           processedUrl={activeProcessed.previewUrl}
+          originalVideoId={activeOriginal.videoId}
+          processedVideoId={activeProcessed.videoId}
           onRefreshUrls={handlers?.onRefreshPreviewUrls}
         />
       ) : effectiveTab === "processed" && activeProcessed ? (
         <VideoPlayer
           src={activeProcessed.previewUrl}
+          videoId={activeProcessed.videoId}
           badgeLabel="PROCESSED"
           showTransportBar
           onRefreshUrl={handlers?.onRefreshPreviewUrls}
@@ -504,6 +573,7 @@ export function PreviewPage({ handlers }: { handlers?: PreviewActionHandlers }) 
       ) : (
         <VideoPlayer
           src={activeOriginal?.previewUrl ?? null}
+          videoId={activeOriginal?.videoId ?? null}
           badgeLabel="ORIGINAL"
           showTransportBar
           onRefreshUrl={handlers?.onRefreshPreviewUrls}

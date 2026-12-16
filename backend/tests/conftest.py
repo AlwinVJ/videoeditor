@@ -178,15 +178,38 @@ def mock_b2_store():
 
         if isinstance(s3.get_object.return_value, dict):
             return s3.get_object.return_value
-        if not Key.startswith("temporary/"):
+        entry = objects.get(Key)
+        if not Key.startswith(("temporary/", "processed/")) and not (entry and "local_fixture" in entry):
             return {"Body": None}
         if Key not in objects:
             raise ClientError(
                 {"Error": {"Code": "NoSuchKey", "Message": "Missing"}},
                 "GetObject",
             )
-        raw = objects[Key].get("bytes", b"")
-        return {"Body": io.BytesIO(raw), "ContentLength": len(raw)}
+        if "bytes" in entry:
+            raw = entry["bytes"]
+        elif entry.get("local_fixture") and Path(entry["local_fixture"]).exists():
+            raw = Path(entry["local_fixture"]).read_bytes()
+        else:
+            raw = b""
+        total_len = len(raw)
+        if Range:
+            spec = str(Range).replace("bytes=", "").strip()
+            start_s, end_s = spec.split("-", 1)
+            start = int(start_s) if start_s else 0
+            end = int(end_s) if end_s else total_len - 1
+            if start < 0 or start >= total_len or end < start:
+                raise ClientError(
+                    {"Error": {"Code": "InvalidRange", "Message": "Invalid Range"}},
+                    "GetObject",
+                )
+            sliced = raw[start : end + 1]
+            return {
+                "Body": io.BytesIO(sliced),
+                "ContentLength": len(sliced),
+                "ContentRange": f"bytes {start}-{min(end, total_len - 1)}/{total_len}",
+            }
+        return {"Body": io.BytesIO(raw), "ContentLength": total_len}
 
     def list_objects_v2(Bucket, Prefix="", MaxKeys=1000, ContinuationToken=None):
         matched = sorted(k for k in objects if k.startswith(Prefix))

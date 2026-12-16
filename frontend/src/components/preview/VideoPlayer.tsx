@@ -12,11 +12,13 @@ import {
   VolumeX,
 } from "lucide-react";
 import { Button } from "@/components/common/Button";
+import { classifyMediaError, getVideoStreamUrl } from "@/services/videoService";
 import { logDiagnosticError } from "@/utils/errors";
 import { formatDuration } from "@/utils/format";
 
 interface VideoPlayerProps {
   src: string | null;
+  videoId?: string | null;
   label?: string;
   badgeLabel?: string;
   accent?: "muted" | "coral" | "violet" | "emerald";
@@ -29,6 +31,7 @@ interface VideoPlayerProps {
 
 export function VideoPlayer({
   src,
+  videoId,
   label,
   badgeLabel,
   accent = "muted",
@@ -41,19 +44,29 @@ export function VideoPlayer({
   const videoRef = useRef<HTMLVideoElement | null>(null);
   const frameRef = useRef<HTMLDivElement | null>(null);
   const [hasError, setHasError] = useState(false);
+  const [errorMessage, setErrorMessage] = useState(
+    "Video preview is currently unavailable. Try refreshing the video link."
+  );
+  const [overrideSrc, setOverrideSrc] = useState<string | null>(null);
+  const [recoveryAttempts, setRecoveryAttempts] = useState(0);
   const [isRefreshing, setIsRefreshing] = useState(false);
   const [isPlaying, setIsPlaying] = useState(false);
   const [isMuted, setIsMuted] = useState(false);
   const [currentTime, setCurrentTime] = useState(0);
   const [duration, setDuration] = useState(0);
 
-  // Reset error & playback state automatically when source URL changes
+  const activeSrc = overrideSrc ?? src;
+
+  // Reset error & playback state automatically when source video or external URL changes
   useEffect(() => {
     setHasError(false);
+    setErrorMessage("Video preview is currently unavailable. Try refreshing the video link.");
+    setOverrideSrc(null);
+    setRecoveryAttempts(0);
     setIsPlaying(false);
     setCurrentTime(0);
     setDuration(0);
-  }, [src]);
+  }, [src, videoId]);
 
   const labelColor =
     accent === "coral" || accent === "violet"
@@ -62,14 +75,63 @@ export function VideoPlayer({
         ? "text-[#34D399]"
         : "text-[#A49B91]";
 
+  const handleVideoError = async (mediaCode?: number | null) => {
+    const classified = classifyMediaError(mediaCode);
+    logDiagnosticError("VideoPlayer:mediaError", new Error(classified.userMessage), {
+      mediaCode: classified.code,
+      kind: classified.kind,
+      videoId: videoId || undefined,
+      attempt: recoveryAttempts,
+    });
+
+    // Bounded automatic fallback: switch once from external/stale URL to backend HTTP Range /stream
+    if (videoId && recoveryAttempts === 0) {
+      const streamFallback = getVideoStreamUrl(videoId);
+      if (activeSrc !== streamFallback) {
+        setRecoveryAttempts(1);
+        setHasError(false);
+        setOverrideSrc(streamFallback);
+        return;
+      }
+    }
+
+    // Second bounded recovery: ask parent to verify & refresh signed preview URL once
+    if (onRefreshUrl && recoveryAttempts < 2) {
+      setRecoveryAttempts((prev) => prev + 1);
+      setIsRefreshing(true);
+      try {
+        await onRefreshUrl();
+        if (videoId) {
+          setOverrideSrc(getVideoStreamUrl(videoId, true));
+        }
+        setHasError(false);
+        return;
+      } catch (err) {
+        logDiagnosticError("VideoPlayer:autoRefreshFailed", err);
+      } finally {
+        setIsRefreshing(false);
+      }
+    }
+
+    setErrorMessage(classified.userMessage);
+    setHasError(true);
+  };
+
   const handleRefresh = async () => {
-    if (!onRefreshUrl) return;
     setIsRefreshing(true);
     setHasError(false);
     try {
-      await onRefreshUrl();
+      if (onRefreshUrl) {
+        await onRefreshUrl();
+      }
+      if (videoId) {
+        setOverrideSrc(getVideoStreamUrl(videoId, true));
+      } else {
+        setOverrideSrc(null);
+      }
     } catch (err) {
       logDiagnosticError("VideoPlayer:refreshUrl", err);
+      setErrorMessage("Video preview could not be refreshed. Check backend connection and try again.");
       setHasError(true);
     } finally {
       setIsRefreshing(false);
@@ -119,7 +181,7 @@ export function VideoPlayer({
         </div>
       )}
 
-      {src && !hasError ? (
+      {activeSrc && !hasError ? (
         <div
           ref={frameRef}
           className="relative overflow-hidden rounded-xl border border-[#29231F] bg-[#070605]"
@@ -131,8 +193,8 @@ export function VideoPlayer({
           )}
           <video
             ref={videoRef}
-            key={src}
-            src={src}
+            key={activeSrc}
+            src={activeSrc}
             controls={!showTransportBar}
             preload="metadata"
             playsInline
@@ -142,19 +204,20 @@ export function VideoPlayer({
             onLoadedMetadata={(e) => {
               const vid = e.currentTarget;
               if (Number.isFinite(vid.duration)) setDuration(vid.duration);
+              setHasError(false);
             }}
             onTimeUpdate={(e) => setCurrentTime(e.currentTarget.currentTime)}
-            onError={() => setHasError(true)}
+            onError={(e) => {
+              void handleVideoError(e.currentTarget.error?.code ?? null);
+            }}
             className="aspect-video w-full bg-black object-contain"
           />
         </div>
       ) : hasError ? (
         <div className="flex aspect-video flex-col items-center justify-center gap-2.5 rounded-xl border border-dashed border-[#332B25] bg-[#12100E] p-6 text-center">
           <VideoOff className="h-7 w-7 text-[#A49B91]" />
-          <p className="max-w-xs text-xs text-[#A49B91]">
-            Video preview is currently unavailable. Try refreshing the video link.
-          </p>
-          {onRefreshUrl && (
+          <p className="max-w-xs text-xs text-[#A49B91]">{errorMessage}</p>
+          {(onRefreshUrl || videoId) && (
             <Button variant="outline" size="sm" onClick={handleRefresh} disabled={isRefreshing}>
               <RefreshCw className={`h-3.5 w-3.5 ${isRefreshing ? "animate-spin" : ""}`} />
               Refresh Stream URL
@@ -175,7 +238,7 @@ export function VideoPlayer({
         </div>
       )}
 
-      {showTransportBar && src && !hasError && (
+      {showTransportBar && activeSrc && !hasError && (
         <div className="flex items-center gap-3 pt-1">
           <button
             type="button"

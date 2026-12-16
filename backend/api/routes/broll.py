@@ -24,6 +24,36 @@ from services.transcription_service import TranscriptionAndBrollService
 router = APIRouter(prefix="/broll", tags=["B-roll"])
 
 
+def _serialize_broll_job(job, *, include_segments: bool = False) -> BrollJobStatusResponse:
+    segments = (
+        [TranscriptSegment(**s) for s in job.segments]
+        if include_segments and job.segments is not None
+        else None
+    )
+    return BrollJobStatusResponse(
+        job_id=job.job_id,
+        job_type=job.job_type,
+        status=job.status,
+        stage=job.stage,
+        progress=job.progress,
+        message=job.message,
+        video_id=job.video_id,
+        segments=segments,
+        output_video_id=job.output_video_id,
+        error=job.error,
+        upload_retryable=job.upload_retryable,
+        interrupted=bool(getattr(job, "interrupted", False)),
+        can_retry_from_source=bool(getattr(job, "can_retry_from_source", False)),
+        rendering_completed=bool(getattr(job, "rendering_completed", False)),
+        output_persisted=bool(getattr(job, "output_persisted", False)),
+        preview_available=bool(getattr(job, "preview_available", False)),
+        download_available=bool(getattr(job, "download_available", False)),
+        delivery_error=getattr(job, "delivery_error", None),
+        created_at=job.created_at,
+        updated_at=job.updated_at,
+    )
+
+
 @router.post(
     "/transcribe",
     response_model=BrollJobStatusResponse,
@@ -36,21 +66,7 @@ def start_transcription(
 ) -> BrollJobStatusResponse:
     try:
         job = broll_service.start_transcription_job(payload.video_id)
-        return BrollJobStatusResponse(
-            job_id=job.job_id,
-            job_type=job.job_type,
-            status=job.status,
-            stage=job.stage,
-            progress=job.progress,
-            message=job.message,
-            video_id=job.video_id,
-            segments=None,
-            output_video_id=job.output_video_id,
-            error=job.error,
-            upload_retryable=job.upload_retryable,
-            created_at=job.created_at,
-            updated_at=job.updated_at,
-        )
+        return _serialize_broll_job(job)
     except KeyError as exc:
         raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail=str(exc)) from exc
     except WorkspaceDeletionConflictError as exc:
@@ -229,21 +245,7 @@ def start_mixed_media_process(
             outro=payload.outro.model_dump() if payload.outro else None,
             preserve_original_audio=payload.preserve_original_audio,
         )
-        return BrollJobStatusResponse(
-            job_id=job.job_id,
-            job_type=job.job_type,
-            status=job.status,
-            stage=job.stage,
-            progress=job.progress,
-            message=job.message,
-            video_id=job.video_id,
-            segments=None,
-            output_video_id=job.output_video_id,
-            error=job.error,
-            upload_retryable=job.upload_retryable,
-            created_at=job.created_at,
-            updated_at=job.updated_at,
-        )
+        return _serialize_broll_job(job)
     except KeyError as exc:
         raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail=str(exc)) from exc
     except WorkspaceDeletionConflictError as exc:
@@ -270,21 +272,7 @@ def start_broll_compose(
             video_id=payload.video_id,
             placements=placements_payload,
         )
-        return BrollJobStatusResponse(
-            job_id=job.job_id,
-            job_type=job.job_type,
-            status=job.status,
-            stage=job.stage,
-            progress=job.progress,
-            message=job.message,
-            video_id=job.video_id,
-            segments=None,
-            output_video_id=job.output_video_id,
-            error=job.error,
-            upload_retryable=job.upload_retryable,
-            created_at=job.created_at,
-            updated_at=job.updated_at,
-        )
+        return _serialize_broll_job(job)
     except KeyError as exc:
         raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail=str(exc)) from exc
     except WorkspaceDeletionConflictError as exc:
@@ -306,28 +294,7 @@ def get_broll_job_status(
 ) -> BrollJobStatusResponse:
     try:
         job = processing_service.get_job(job_id)
-        segments = (
-            [TranscriptSegment(**s) for s in job.segments]
-            if job.segments is not None
-            else None
-        )
-        return BrollJobStatusResponse(
-            job_id=job.job_id,
-            job_type=job.job_type,
-            status=job.status,
-            stage=job.stage,
-            progress=job.progress,
-            message=job.message,
-            video_id=job.video_id,
-            segments=segments,
-            output_video_id=job.output_video_id,
-            error=job.error,
-            upload_retryable=job.upload_retryable,
-            interrupted=bool(getattr(job, "interrupted", False)),
-            can_retry_from_source=bool(getattr(job, "can_retry_from_source", False)),
-            created_at=job.created_at,
-            updated_at=job.updated_at,
-        )
+        return _serialize_broll_job(job, include_segments=True)
     except KeyError as exc:
         raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail=str(exc)) from exc
 
@@ -344,28 +311,7 @@ def retry_broll_upload(
 ) -> BrollJobStatusResponse:
     try:
         job = processing_service.retry_upload_job(job_id)
-        segments = (
-            [TranscriptSegment(**s) for s in job.segments]
-            if job.segments is not None
-            else None
-        )
-        return BrollJobStatusResponse(
-            job_id=job.job_id,
-            job_type=job.job_type,
-            status=job.status,
-            stage=job.stage,
-            progress=job.progress,
-            message=job.message,
-            video_id=job.video_id,
-            segments=segments,
-            output_video_id=job.output_video_id,
-            error=job.error,
-            upload_retryable=job.upload_retryable,
-            interrupted=bool(getattr(job, "interrupted", False)),
-            can_retry_from_source=bool(getattr(job, "can_retry_from_source", False)),
-            created_at=job.created_at,
-            updated_at=job.updated_at,
-        )
+        return _serialize_broll_job(job, include_segments=True)
     except KeyError as exc:
         raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail=str(exc)) from exc
     except FileNotFoundError as exc:

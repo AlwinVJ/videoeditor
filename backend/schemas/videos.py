@@ -15,6 +15,10 @@ class VideoDetailResponse(BaseModel):
     effect_applied: Optional[str] = None
     metadata: Optional[VideoMetadataSummary] = None
     preview_url: Optional[str] = None
+    stream_path: Optional[str] = None
+    download_path: Optional[str] = None
+    preview_available: bool = True
+    download_available: bool = True
     expires_in_seconds: int = 900
     created_at: str
 
@@ -22,8 +26,10 @@ class VideoDetailResponse(BaseModel):
 class DownloadUrlResponse(BaseModel):
     video_id: str
     download_url: str
+    download_path: Optional[str] = None
     filename: str
     content_type: str
+    size_bytes: Optional[int] = None
     expires_in_seconds: int
 
 
