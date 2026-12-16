@@ -153,6 +153,11 @@ export interface JobStatusResponse {
   background_image_key?: string | null;
   interrupted?: boolean;
   can_retry_from_source?: boolean;
+  rendering_completed?: boolean;
+  output_persisted?: boolean;
+  preview_available?: boolean;
+  download_available?: boolean;
+  delivery_error?: string | null;
   created_at: string;
   updated_at: string;
 }
@@ -329,6 +334,11 @@ export interface BrollJobStatusResponse {
   upload_retryable?: boolean;
   interrupted?: boolean;
   can_retry_from_source?: boolean;
+  rendering_completed?: boolean;
+  output_persisted?: boolean;
+  preview_available?: boolean;
+  download_available?: boolean;
+  delivery_error?: string | null;
   created_at: string;
   updated_at: string;
 }

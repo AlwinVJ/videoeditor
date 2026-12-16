@@ -30,6 +30,11 @@ def _serialize_job_status(job) -> JobStatusResponse:
         background_image_key=job.background_image_key,
         interrupted=bool(getattr(job, "interrupted", False)),
         can_retry_from_source=bool(getattr(job, "can_retry_from_source", False)),
+        rendering_completed=bool(getattr(job, "rendering_completed", False)),
+        output_persisted=bool(getattr(job, "output_persisted", False)),
+        preview_available=bool(getattr(job, "preview_available", False)),
+        download_available=bool(getattr(job, "download_available", False)),
+        delivery_error=getattr(job, "delivery_error", None),
         created_at=job.created_at,
         updated_at=job.updated_at,
     )

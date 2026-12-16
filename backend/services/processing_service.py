@@ -13,7 +13,7 @@ import cv2
 
 from config.settings import Settings, get_settings
 from core.utils import clear_temp_directory, get_job_dir, safe_unlink
-from core.video_io import get_video_metadata, process_video
+from core.video_io import get_video_metadata, process_video, validate_video_file
 from schemas.processing import BLUR_STRENGTH_MAP, BlurLevel, EffectType, JobStatus
 from services.storage_service import ALLOWED_PREFIXES, B2StorageService, StorageValidationError
 from services.video_service import VideoRecord, VideoService
@@ -84,6 +84,11 @@ class JobRecord:
     background_video_id: Optional[str] = None
     interrupted: bool = False
     can_retry_from_source: bool = False
+    rendering_completed: bool = False
+    output_persisted: bool = False
+    preview_available: bool = False
+    download_available: bool = False
+    delivery_error: Optional[str] = None
     cancelled: bool = False
     workspace_generation: int = 0
     _last_persisted_progress: int = field(default=-1, repr=False)
@@ -177,6 +182,11 @@ class ProcessingService:
             "background_video_id": rec.background_video_id,
             "interrupted": rec.interrupted,
             "can_retry_from_source": rec.can_retry_from_source,
+            "rendering_completed": rec.rendering_completed,
+            "output_persisted": rec.output_persisted,
+            "preview_available": rec.preview_available,
+            "download_available": rec.download_available,
+            "delivery_error": rec.delivery_error,
             "created_at": rec.created_at,
             "updated_at": rec.updated_at,
         }
@@ -224,6 +234,7 @@ class ProcessingService:
                 "are preserved so you can retry from the beginning."
             )
 
+        is_completed = status_enum == JobStatus.COMPLETED and bool(data.get("output_video_id"))
         rec = JobRecord(
             job_id=job_id,
             job_type=job_type,
@@ -247,6 +258,11 @@ class ProcessingService:
             background_video_id=data.get("background_video_id"),
             interrupted=interrupted,
             can_retry_from_source=can_retry,
+            rendering_completed=bool(data.get("rendering_completed", is_completed)),
+            output_persisted=bool(data.get("output_persisted", is_completed)),
+            preview_available=bool(data.get("preview_available", is_completed)),
+            download_available=bool(data.get("download_available", is_completed)),
+            delivery_error=data.get("delivery_error"),
             created_at=str(data.get("created_at") or datetime.now(timezone.utc).isoformat()),
             updated_at=datetime.now(timezone.utc).isoformat()
             if was_in_flight
@@ -318,6 +334,12 @@ class ProcessingService:
         output_prefix_type: Optional[str] = None,
         interrupted: Optional[bool] = None,
         can_retry_from_source: Optional[bool] = None,
+        rendering_completed: Optional[bool] = None,
+        output_persisted: Optional[bool] = None,
+        preview_available: Optional[bool] = None,
+        download_available: Optional[bool] = None,
+        delivery_error: Optional[str] = None,
+        clear_delivery_error: bool = False,
         job_dir_path: Optional[str] = None,
     ) -> None:
         persisted_copy: Optional[JobRecord] = None
@@ -366,6 +388,18 @@ class ProcessingService:
                 rec.interrupted = interrupted
             if can_retry_from_source is not None:
                 rec.can_retry_from_source = can_retry_from_source
+            if rendering_completed is not None:
+                rec.rendering_completed = rendering_completed
+            if output_persisted is not None:
+                rec.output_persisted = output_persisted
+            if preview_available is not None:
+                rec.preview_available = preview_available
+            if download_available is not None:
+                rec.download_available = download_available
+            if clear_delivery_error:
+                rec.delivery_error = None
+            elif delivery_error is not None:
+                rec.delivery_error = delivery_error
             if job_dir_path is not None:
                 rec.job_dir_path = job_dir_path
             rec.updated_at = datetime.now(timezone.utc).isoformat()
@@ -725,9 +759,20 @@ class ProcessingService:
         """
         self._assert_job_not_fenced(job_id)
         out_size = self.storage.validate_local_file_for_upload(local_output)
-        resolved_meta = out_meta if out_meta is not None else get_video_metadata(local_output)
+        validated_meta = validate_video_file(local_output, check_decode=True)
+        resolved_meta = (
+            dict(out_meta)
+            if out_meta is not None
+            else {
+                "width": validated_meta["width"],
+                "height": validated_meta["height"],
+                "fps": validated_meta["fps"],
+                "total_frames": validated_meta["total_frames"],
+                "duration": validated_meta["duration"],
+            }
+        )
 
-        # Free intermediate inputs now that the encoded output is validated on disk
+        # Free intermediate inputs only after rendered output has passed structural validation
         self._cleanup_intermediate_paths(cleanup_intermediates)
         self._assert_job_not_fenced(job_id)
 
@@ -737,6 +782,11 @@ class ProcessingService:
             progress=92,
             message=upload_message,
             upload_retryable=False,
+            rendering_completed=True,
+            output_persisted=False,
+            preview_available=False,
+            download_available=False,
+            clear_delivery_error=True,
             local_output_path=str(local_output),
             output_object_key=output_key,
             output_size_bytes=out_size,
@@ -793,6 +843,11 @@ class ProcessingService:
             output_video_id=output_video_id,
             clear_error=True,
             upload_retryable=False,
+            rendering_completed=True,
+            output_persisted=True,
+            preview_available=True,
+            download_available=True,
+            clear_delivery_error=True,
             clear_local_output=True,
         )
         return output_video_id
@@ -829,6 +884,11 @@ class ProcessingService:
                 message="Processed video is ready, but cloud storage upload failed.",
                 error=str(exc),
                 upload_retryable=True,
+                rendering_completed=True,
+                output_persisted=False,
+                preview_available=False,
+                download_available=False,
+                delivery_error=str(exc),
             )
         else:
             self.update_job(
@@ -838,6 +898,11 @@ class ProcessingService:
                 message=default_message,
                 error=str(exc),
                 upload_retryable=False,
+                rendering_completed=False,
+                output_persisted=False,
+                preview_available=False,
+                download_available=False,
+                delivery_error=str(exc),
                 can_retry_from_source=bool(rec and rec.video_id and rec.job_type == "video_effect"),
                 clear_local_output=True,
             )

@@ -55,5 +55,10 @@ class JobStatusResponse(BaseModel):
     background_image_key: Optional[str] = None
     interrupted: bool = False
     can_retry_from_source: bool = False
+    rendering_completed: bool = False
+    output_persisted: bool = False
+    preview_available: bool = False
+    download_available: bool = False
+    delivery_error: Optional[str] = None
     created_at: str
     updated_at: str

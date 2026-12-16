@@ -1,15 +1,18 @@
+import json
 import os
 from pathlib import Path
+import re
 import shutil
 import subprocess
 import time
+from typing import Any, Dict, Optional
 import cv2
 import numpy as np
 
 # Clamp OpenCV internal thread pool to 1 thread to avoid host oversubscription on cloud containers
 cv2.setNumThreads(1)
 
-from core.audio import create_ffmpeg_pipe_process, merge_audio
+from core.audio import create_ffmpeg_pipe_process, get_ffmpeg_executable, merge_audio
 from core.worker import VideoFrameSegmenter
 from core.utils import safe_unlink
 
@@ -47,6 +50,215 @@ def get_video_metadata(video_path: Path) -> dict:
         "fps": round(fps, 2),
         "total_frames": total_frames,
         "duration": round(duration_seconds, 2),
+    }
+
+
+def find_ffprobe_executable() -> Optional[str]:
+    """Locate ffprobe on PATH or alongside the resolved FFmpeg binary, if available."""
+    system_ffprobe = shutil.which("ffprobe")
+    if system_ffprobe:
+        return system_ffprobe
+    try:
+        ffmpeg_exe = Path(get_ffmpeg_executable())
+        sibling_name = "ffprobe.exe" if ffmpeg_exe.suffix.lower() == ".exe" else "ffprobe"
+        sibling = ffmpeg_exe.with_name(sibling_name)
+        if sibling.exists() and sibling.is_file():
+            return str(sibling)
+    except Exception:
+        pass
+    return None
+
+
+def _inspect_mp4_faststart(video_path: Path) -> Optional[bool]:
+    """
+    Walk top-level ISO BMFF atoms in an MP4/MOV file without loading it into memory.
+    Returns True when 'moov' appears before 'mdat', False if 'mdat' comes first,
+    or None if container layout cannot be classified.
+    """
+    try:
+        file_size = video_path.stat().st_size
+        if file_size < 16:
+            return None
+        moov_pos: Optional[int] = None
+        mdat_pos: Optional[int] = None
+        offset = 0
+        steps = 0
+        with open(video_path, "rb") as fh:
+            while offset + 8 <= file_size and steps < 64:
+                fh.seek(offset)
+                header = fh.read(8)
+                if len(header) < 8:
+                    break
+                atom_size = int.from_bytes(header[:4], "big")
+                atom_type = header[4:8]
+                if atom_type == b"moov" and moov_pos is None:
+                    moov_pos = offset
+                elif atom_type == b"mdat" and mdat_pos is None:
+                    mdat_pos = offset
+                if moov_pos is not None and mdat_pos is not None:
+                    return moov_pos < mdat_pos
+                if atom_size == 1:
+                    ext = fh.read(8)
+                    if len(ext) < 8:
+                        break
+                    atom_size = int.from_bytes(ext, "big")
+                elif atom_size == 0:
+                    break
+                if atom_size < 8:
+                    break
+                offset += atom_size
+                steps += 1
+        if moov_pos is not None and mdat_pos is not None:
+            return moov_pos < mdat_pos
+        return moov_pos is not None
+    except OSError:
+        return None
+
+
+def probe_video_streams(video_path: Path) -> Dict[str, Any]:
+    """
+    Inspect stream codec/format metadata using ffprobe when available, falling back
+    to FFmpeg header probing so checks succeed even without a standalone ffprobe binary.
+    """
+    src = Path(video_path)
+    info: Dict[str, Any] = {
+        "codec": None,
+        "pix_fmt": None,
+        "has_video": False,
+        "has_audio": False,
+        "duration": None,
+    }
+    ffprobe_exe = find_ffprobe_executable()
+    if ffprobe_exe:
+        try:
+            proc = subprocess.run(
+                [
+                    ffprobe_exe,
+                    "-v",
+                    "error",
+                    "-show_streams",
+                    "-show_format",
+                    "-of",
+                    "json",
+                    str(src),
+                ],
+                capture_output=True,
+                text=True,
+                timeout=20,
+            )
+            if proc.returncode == 0 and proc.stdout.strip():
+                payload = json.loads(proc.stdout)
+                for stream in payload.get("streams") or []:
+                    if not isinstance(stream, dict):
+                        continue
+                    kind = stream.get("codec_type")
+                    if kind == "video" and not info["has_video"]:
+                        info["has_video"] = True
+                        info["codec"] = stream.get("codec_name")
+                        info["pix_fmt"] = stream.get("pix_fmt")
+                    elif kind == "audio":
+                        info["has_audio"] = True
+                fmt = payload.get("format") or {}
+                if fmt.get("duration") is not None:
+                    try:
+                        info["duration"] = float(fmt["duration"])
+                    except (TypeError, ValueError):
+                        pass
+                return info
+        except Exception:
+            pass
+
+    ffmpeg_exe = get_ffmpeg_executable()
+    proc = subprocess.run(
+        [ffmpeg_exe, "-hide_banner", "-i", str(src)],
+        capture_output=True,
+        text=True,
+        timeout=20,
+    )
+    stderr_text = proc.stderr or ""
+    vid_match = re.search(
+        r"Stream\s+#\d+:\d+[^\n]*?:\s*Video:\s*([^\s,(]+)[^,\n]*(?:,\s*([a-zA-Z0-9_]+))?",
+        stderr_text,
+    )
+    if vid_match:
+        info["has_video"] = True
+        info["codec"] = vid_match.group(1).lower()
+        info["pix_fmt"] = vid_match.group(2).lower() if vid_match.group(2) else None
+    if re.search(r"Audio:\s*[a-zA-Z0-9_]+", stderr_text):
+        info["has_audio"] = True
+    dur_match = re.search(r"Duration:\s*(\d+):(\d+):(\d+(?:\.\d+)?)", stderr_text)
+    if dur_match:
+        hrs = int(dur_match.group(1))
+        mins = int(dur_match.group(2))
+        secs = float(dur_match.group(3))
+        info["duration"] = hrs * 3600 + mins * 60 + secs
+    return info
+
+
+def validate_video_file(
+    video_path: Path,
+    *,
+    check_decode: bool = True,
+) -> Dict[str, Any]:
+    """
+    Validate a rendered or downloaded video file structurally before persistence or composition:
+    - Exists, regular file, non-empty bytes
+    - Readable video container with valid stream headers
+    - Positive width/height/fps/duration and decodable initial video frame
+    - Tracks MP4 moov-before-mdat faststart readiness
+    """
+    src = Path(video_path)
+    if not src.exists() or not src.is_file():
+        raise FileNotFoundError(f"Video file was not found: '{src.name}'.")
+    file_size = int(src.stat().st_size)
+    if file_size <= 0:
+        raise ValueError(f"Video file '{src.name}' is empty (0 bytes).")
+
+    stream_info = probe_video_streams(src)
+    if not stream_info.get("has_video"):
+        raise ValueError(f"Video file '{src.name}' does not contain a readable video stream.")
+
+    cap = cv2.VideoCapture(str(src))
+    if not cap.isOpened():
+        raise ValueError(f"Video file '{src.name}' could not be opened by decoder.")
+    try:
+        fps = float(cap.get(cv2.CAP_PROP_FPS) or 0.0)
+        width = int(cap.get(cv2.CAP_PROP_FRAME_WIDTH) or 0)
+        height = int(cap.get(cv2.CAP_PROP_FRAME_HEIGHT) or 0)
+        total_frames = int(cap.get(cv2.CAP_PROP_FRAME_COUNT) or 0)
+
+        if width < 2 or height < 2:
+            raise ValueError(f"Video file '{src.name}' has invalid dimensions ({width}x{height}).")
+
+        if check_decode:
+            ret, frame = cap.read()
+            if not ret or frame is None or frame.size == 0:
+                raise ValueError(f"Video file '{src.name}' contains no decodable video frames.")
+
+        effective_fps = fps if fps > 0 else 24.0
+        header_duration = (total_frames / effective_fps) if total_frames > 0 else 0.0
+        probed_duration = float(stream_info.get("duration") or 0.0)
+        duration = header_duration if header_duration > 0 else probed_duration
+        if duration <= 0:
+            raise ValueError(f"Video file '{src.name}' reported zero or invalid duration.")
+    finally:
+        cap.release()
+
+    has_faststart = (
+        _inspect_mp4_faststart(src) if src.suffix.lower() in {".mp4", ".mov", ".m4v"} else None
+    )
+
+    return {
+        "width": width,
+        "height": height,
+        "fps": round(effective_fps, 2),
+        "total_frames": total_frames,
+        "duration": round(duration, 2),
+        "size_bytes": file_size,
+        "codec": stream_info.get("codec"),
+        "pix_fmt": stream_info.get("pix_fmt"),
+        "has_audio": bool(stream_info.get("has_audio", False)),
+        "has_faststart": has_faststart,
     }
 
 
