@@ -14,7 +14,7 @@ if str(BACKEND_DIR) not in sys.path:
     sys.path.insert(0, str(BACKEND_DIR))
 
 from api.dependencies import get_processing_service
-from api.routes import broll, config, health, processing, uploads, videos
+from api.routes import broll, config, health, processing, uploads, videos, workspace
 from config.logging_config import setup_logging
 from config.settings import get_settings
 from core.utils import clear_temp_directory
@@ -121,6 +121,7 @@ def create_app() -> FastAPI:
     app.include_router(processing.router, prefix="/api")
     app.include_router(videos.router, prefix="/api")
     app.include_router(broll.router, prefix="/api")
+    app.include_router(workspace.router, prefix="/api")
 
     @app.get("/", include_in_schema=False)
     def root():

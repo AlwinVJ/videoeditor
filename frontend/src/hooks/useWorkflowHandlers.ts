@@ -15,6 +15,7 @@ import {
   deleteStoredVideo,
   getVideoDetail,
   getVideoDownloadUrl,
+  resetCloudWorkspace,
   triggerFileDownload,
 } from "@/services/videoService";
 import {
@@ -1195,4 +1196,68 @@ export function useClearVideoWorkspace() {
   }, []);
 
   return { clearVideoWorkspace };
+}
+
+export function useResetEntireWorkspace() {
+  const resetInFlightRef = useRef(false);
+
+  const resetEntireWorkspace = useCallback(async () => {
+    const state = useAppStore.getState();
+    if (resetInFlightRef.current || state.workspaceResetting) return;
+
+    resetInFlightRef.current = true;
+    state.setWorkspaceResetState({
+      workspaceResetting: true,
+      workspaceResetError: null,
+      workspaceNotice: null,
+    });
+
+    try {
+      const result = await resetCloudWorkspace();
+      if (!result.reset) {
+        const msg = "Workspace reset did not finish cleaning cloud storage. Please retry.";
+        useAppStore.getState().setWorkspaceResetState({
+          workspaceResetting: false,
+          workspaceResetError: msg,
+        });
+        throw new Error(msg);
+      }
+
+      // Clear active polling keys & reset all local workspace caches ONLY after full backend success
+      activePollKeys.clear();
+      const next = useAppStore.getState();
+      next.resetAll();
+      if (typeof window !== "undefined" && window.localStorage) {
+        try {
+          for (const key of Object.keys(window.localStorage)) {
+            if (key.startsWith("aideo")) {
+              window.localStorage.removeItem(key);
+            }
+          }
+        } catch {
+          // Ignore storage restrictions
+        }
+      }
+      next.setWorkspaceResetState({
+        workspaceResetting: false,
+        workspaceResetError: null,
+        workspaceNotice:
+          "Workspace reset completed. All stored videos, processing jobs, and cloud files have been cleared.",
+      });
+    } catch (err) {
+      const message = toUserErrorMessage(err, "resetWorkspace");
+      useAppStore.getState().setWorkspaceResetState({
+        workspaceResetting: false,
+        workspaceResetError:
+          err instanceof Error && err.message.includes("incomplete")
+            ? err.message
+            : "Workspace reset failed or was incomplete. Existing cloud items may still remain — please try again.",
+      });
+      throw new Error(message);
+    } finally {
+      resetInFlightRef.current = false;
+    }
+  }, []);
+
+  return { resetEntireWorkspace };
 }

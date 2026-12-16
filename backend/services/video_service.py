@@ -126,6 +126,7 @@ class VideoService:
         self._records: Dict[str, VideoRecord] = {}
         self._deleted_video_ids: Set[str] = set()
         self._deleting_video_ids: Set[str] = set()
+        self._resetting = False
         self._lock = Lock()
 
     @property
@@ -175,6 +176,12 @@ class VideoService:
         size_bytes: int,
         asset_kind: str = "video",
     ) -> Dict[str, object]:
+        if self._resetting:
+            from services.processing_service import WorkspaceDeletionConflictError
+
+            raise WorkspaceDeletionConflictError(
+                "Workspace reset is in progress. Please wait before uploading a new file."
+            )
         self.validate_upload_params(filename, content_type, size_bytes, asset_kind)
         upload_id = self.storage.new_identifier("upl")
         video_id = self.storage.new_identifier("bg" if asset_kind == "background_image" else "vid")
@@ -201,6 +208,12 @@ class VideoService:
         size_bytes: int,
         asset_kind: str = "video",
     ) -> VideoRecord:
+        if self._resetting:
+            from services.processing_service import WorkspaceDeletionConflictError
+
+            raise WorkspaceDeletionConflictError(
+                "Workspace reset is in progress. Please retry after reset finishes."
+            )
         self.validate_upload_params(filename, content_type, size_bytes, asset_kind)
         validated_key = self.storage.validate_object_key(object_key, required_prefix="uploads/")
 
@@ -268,6 +281,12 @@ class VideoService:
         asset_kind: str = "video",
         requested_part_size_bytes: Optional[int] = None,
     ) -> Dict[str, Any]:
+        if self._resetting:
+            from services.processing_service import WorkspaceDeletionConflictError
+
+            raise WorkspaceDeletionConflictError(
+                "Workspace reset is in progress. Please wait before starting an upload."
+            )
         self.validate_upload_params(filename, content_type, size_bytes, asset_kind)
         upload_id = self.storage.new_identifier("upl")
         video_id = self.storage.new_identifier("bg" if asset_kind == "background_image" else "vid")
@@ -429,8 +448,26 @@ class VideoService:
             self._records.setdefault(video_id, rec)
             return self._records[video_id]
 
+    def begin_reset(self) -> None:
+        with self._lock:
+            self._resetting = True
+
+    def end_reset(self) -> None:
+        with self._lock:
+            self._resetting = False
+
+    def clear_all_state(self) -> int:
+        with self._lock:
+            count = len(self._records)
+            self._records.clear()
+            self._deleted_video_ids.clear()
+            self._deleting_video_ids.clear()
+            return count
+
     def save_record(self, record: VideoRecord) -> None:
         with self._lock:
+            if self._resetting:
+                return
             self._records[record.video_id] = record
             self._deleted_video_ids.discard(record.video_id)
         self._persist_record_state(record)

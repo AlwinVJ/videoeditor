@@ -193,6 +193,17 @@ export interface DeleteVideoResponse {
   message: string;
 }
 
+export interface WorkspaceResetResponse {
+  reset: boolean;
+  deleted_keys: string[];
+  deleted_count: number;
+  failed_keys: string[];
+  aborted_multipart_count: number;
+  cleaned_job_count: number;
+  cleaned_video_count: number;
+  message: string;
+}
+
 export interface TranscriptSegment {
   start: number;
   end: number;

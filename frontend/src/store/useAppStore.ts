@@ -178,6 +178,8 @@ interface AppStoreState {
   settingsChangedSinceProcess: boolean;
   videoDeleting: boolean;
   videoDeleteError: string | null;
+  workspaceResetting: boolean;
+  workspaceResetError: string | null;
   workspaceNotice: string | null;
 
   // B-roll state
@@ -235,6 +237,11 @@ interface AppStoreState {
   setVideoDeletingState: (patch: Partial<{
     videoDeleting: boolean;
     videoDeleteError: string | null;
+    workspaceNotice: string | null;
+  }>) => void;
+  setWorkspaceResetState: (patch: Partial<{
+    workspaceResetting: boolean;
+    workspaceResetError: string | null;
     workspaceNotice: string | null;
   }>) => void;
   clearWorkspaceNotice: () => void;
@@ -387,6 +394,8 @@ export const useAppStore = create<AppStoreState>((set, get) => ({
   settingsChangedSinceProcess: persistedInitial.settingsChangedSinceProcess ?? false,
   videoDeleting: false,
   videoDeleteError: null,
+  workspaceResetting: false,
+  workspaceResetError: null,
   workspaceNotice: null,
 
   brollTargetVideo: persistedInitial.brollTargetVideo ?? null,
@@ -508,7 +517,9 @@ export const useAppStore = create<AppStoreState>((set, get) => ({
     }),
   setProcessingState: (patch) => set(patch),
   setVideoDeletingState: (patch) => set(patch),
-  clearWorkspaceNotice: () => set({ workspaceNotice: null, videoDeleteError: null }),
+  setWorkspaceResetState: (patch) => set(patch),
+  clearWorkspaceNotice: () =>
+    set({ workspaceNotice: null, videoDeleteError: null, workspaceResetError: null }),
   resetVideoWorkspace: () => {
     const prevUrl = get().backgroundImage?.previewLocalUrl;
     if (prevUrl) {
@@ -536,6 +547,8 @@ export const useAppStore = create<AppStoreState>((set, get) => ({
       connectionPaused: false,
       videoDeleting: false,
       videoDeleteError: null,
+      workspaceResetting: false,
+      workspaceResetError: null,
       brollTargetVideo: null,
       brollOutputVideo: null,
       ...initialBrollData,

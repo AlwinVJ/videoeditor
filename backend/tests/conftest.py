@@ -145,13 +145,14 @@ def mock_b2_store():
             "bytes": p.read_bytes(),
         }
 
-    def list_object_versions(Bucket, Prefix=""):
-        versions = [
-            {"Key": k, "VersionId": "ver-1"}
-            for k in objects
-            if k.startswith(Prefix)
-        ]
-        return {"Versions": versions, "DeleteMarkers": []}
+    def list_object_versions(
+        Bucket, Prefix="", KeyMarker=None, VersionIdMarker=None
+    ):
+        matched = sorted(k for k in objects if k.startswith(Prefix))
+        if KeyMarker:
+            matched = [k for k in matched if k >= KeyMarker]
+        versions = [{"Key": k, "VersionId": "ver-1"} for k in matched]
+        return {"Versions": versions, "DeleteMarkers": [], "IsTruncated": False}
 
     def delete_objects(Bucket, Delete):
         for item in Delete.get("Objects", []):
@@ -192,7 +193,9 @@ def mock_b2_store():
         contents = [{"Key": k, "Size": objects[k].get("size", 0)} for k in matched[:MaxKeys]]
         return {"Contents": contents, "IsTruncated": False}
 
-    def list_multipart_uploads(Bucket, Prefix=""):
+    def list_multipart_uploads(
+        Bucket, Prefix="", KeyMarker=None, UploadIdMarker=None
+    ):
         matched = [
             {"Key": meta["key"], "UploadId": uid}
             for uid, meta in multipart_uploads.items()

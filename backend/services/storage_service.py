@@ -1154,6 +1154,194 @@ class B2StorageService:
         except Exception:
             return None
 
+    def list_multipart_uploads_by_prefix(self, prefix: str = "uploads/") -> List[Dict[str, str]]:
+        """List all outstanding multipart upload sessions under a validated prefix (paginated)."""
+        validated_prefix = self.validate_object_key(prefix)
+        if not hasattr(self.client, "list_multipart_uploads"):
+            return []
+        uploads: List[Dict[str, str]] = []
+        kwargs: Dict[str, Any] = {"Bucket": self.bucket_name, "Prefix": validated_prefix}
+        while True:
+            resp = self.client.list_multipart_uploads(**kwargs)
+            if not isinstance(resp, dict):
+                break
+            for item in resp.get("Uploads") or []:
+                key = str(item.get("Key") or "")
+                uid = str(item.get("UploadId") or "")
+                if key.startswith(validated_prefix) and uid:
+                    uploads.append({"key": key, "upload_id": uid})
+            if not resp.get("IsTruncated"):
+                break
+            next_key = resp.get("NextKeyMarker")
+            next_uid = resp.get("NextUploadIdMarker")
+            if not next_key or not str(next_key).startswith(validated_prefix):
+                break
+            kwargs["KeyMarker"] = next_key
+            if next_uid:
+                kwargs["UploadIdMarker"] = next_uid
+        return uploads
+
+    def list_object_keys_by_prefix(self, prefix: str) -> List[str]:
+        """List object keys under a validated prefix using paginated list_objects_v2."""
+        validated_prefix = self.validate_object_key(prefix)
+        if not hasattr(self.client, "list_objects_v2"):
+            return []
+        keys: List[str] = []
+        kwargs: Dict[str, Any] = {"Bucket": self.bucket_name, "Prefix": validated_prefix, "MaxKeys": 1000}
+        while True:
+            resp = self.client.list_objects_v2(**kwargs)
+            if not isinstance(resp, dict):
+                break
+            for obj in resp.get("Contents") or []:
+                key = str(obj.get("Key") or "")
+                if key.startswith(validated_prefix):
+                    keys.append(key)
+            if not resp.get("IsTruncated"):
+                break
+            token = resp.get("NextContinuationToken")
+            if not token:
+                break
+            kwargs["ContinuationToken"] = token
+        return keys
+
+    def purge_prefixes_completely(
+        self,
+        prefixes: Tuple[str, ...] = ALLOWED_PREFIXES,
+    ) -> Dict[str, Any]:
+        """
+        Thoroughly purge all Backblaze B2 objects, historical versions, delete markers,
+        and incomplete multipart uploads across application-owned prefixes without touching
+        unrelated bucket prefixes or deleting the bucket itself.
+        """
+        validated_prefixes: List[str] = []
+        for raw_prefix in prefixes:
+            if raw_prefix not in ALLOWED_PREFIXES:
+                raise StorageValidationError(
+                    f"Workspace reset only permits application prefixes: {', '.join(ALLOWED_PREFIXES)}"
+                )
+            validated_prefixes.append(raw_prefix)
+
+        deleted_keys_set: set[str] = set()
+        failed: List[Dict[str, str]] = []
+        aborted_multipart_count = 0
+        failed_multipart: List[Dict[str, str]] = []
+
+        # 1. Abort outstanding multipart uploads so orphaned parts cannot remain billed or completed
+        for prefix in validated_prefixes:
+            if not prefix.startswith("uploads/"):
+                continue
+            try:
+                open_uploads = self.list_multipart_uploads_by_prefix(prefix)
+            except Exception as exc:
+                logger.error("Failed listing multipart uploads for prefix=%s: %s", prefix, exc)
+                failed_multipart.append({"object_key": prefix, "upload_id": "*", "error": str(exc)})
+                open_uploads = []
+
+            for mpu in open_uploads:
+                try:
+                    if self.abort_multipart_upload(mpu["key"], mpu["upload_id"]):
+                        aborted_multipart_count += 1
+                except Exception as exc:
+                    failed_multipart.append(
+                        {"object_key": mpu["key"], "upload_id": mpu["upload_id"], "error": str(exc)}
+                    )
+
+        # 2. Delete all object versions, delete markers, and unversioned listings under allowed prefixes
+        has_version_api = hasattr(self.client, "list_object_versions") and hasattr(self.client, "delete_objects")
+        for prefix in validated_prefixes:
+            handled_via_versions = False
+            if has_version_api:
+                try:
+                    version_items: List[Dict[str, str]] = []
+                    keys_seen_in_prefix: set[str] = set()
+                    kwargs: Dict[str, Any] = {"Bucket": self.bucket_name, "Prefix": prefix}
+                    while True:
+                        resp = self.client.list_object_versions(**kwargs)
+                        if not isinstance(resp, dict):
+                            break
+                        for ver in resp.get("Versions") or []:
+                            k = str(ver.get("Key") or "")
+                            vid = str(ver.get("VersionId") or "")
+                            if k.startswith(prefix) and vid:
+                                version_items.append({"Key": k, "VersionId": vid})
+                                keys_seen_in_prefix.add(k)
+                        for dm in resp.get("DeleteMarkers") or []:
+                            k = str(dm.get("Key") or "")
+                            vid = str(dm.get("VersionId") or "")
+                            if k.startswith(prefix) and vid:
+                                version_items.append({"Key": k, "VersionId": vid})
+                                keys_seen_in_prefix.add(k)
+                        if not resp.get("IsTruncated"):
+                            break
+                        next_key = resp.get("NextKeyMarker")
+                        next_ver = resp.get("NextVersionIdMarker")
+                        if not next_key or not str(next_key).startswith(prefix):
+                            break
+                        kwargs["KeyMarker"] = next_key
+                        if next_ver:
+                            kwargs["VersionIdMarker"] = next_ver
+
+                    handled_via_versions = True
+                    keys_with_errors: set[str] = set()
+                    for i in range(0, len(version_items), 1000):
+                        batch = version_items[i : i + 1000]
+                        del_resp = self.client.delete_objects(
+                            Bucket=self.bucket_name,
+                            Delete={"Objects": batch, "Quiet": True},
+                        )
+                        errors = del_resp.get("Errors") or [] if isinstance(del_resp, dict) else []
+                        for err in errors:
+                            ekey = str(err.get("Key") or prefix)
+                            emsg = str(err.get("Message") or err.get("Code") or "Delete failed")
+                            keys_with_errors.add(ekey)
+                            failed.append({"object_key": ekey, "error": emsg})
+                    deleted_keys_set.update(keys_seen_in_prefix - keys_with_errors)
+                except ClientError as exc:
+                    code = str((exc.response or {}).get("Error", {}).get("Code", ""))
+                    if code in {"AccessDenied", "403", "Forbidden"}:
+                        failed.append({"object_key": prefix, "error": f"Permission denied ({code})"})
+                        handled_via_versions = True
+                    else:
+                        logger.warning(
+                            "Versioned listing failed for prefix=%s (%s); falling back to list_objects_v2",
+                            prefix,
+                            exc,
+                        )
+                except Exception as exc:
+                    logger.warning(
+                        "Versioned workspace purge error for prefix=%s; falling back to list_objects_v2: %s",
+                        prefix,
+                        exc,
+                    )
+
+            # Fallback / supplement for unversioned listings or mocks
+            try:
+                remaining_keys = self.list_object_keys_by_prefix(prefix)
+            except Exception as exc:
+                failed.append({"object_key": prefix, "error": str(exc)})
+                continue
+
+            if remaining_keys or not handled_via_versions:
+                if remaining_keys:
+                    batch_res = self.delete_objects_batch(remaining_keys, purge_all_versions=True)
+                    deleted_keys_set.update(batch_res["deleted_keys"])
+                    failed.extend(batch_res["failed"])
+
+        permission_denied = bool(failed) and all(
+            "permission denied" in str(item.get("error", "")).lower()
+            or "accessdenied" in str(item.get("error", "")).lower()
+            or "403" in str(item.get("error", ""))
+            for item in failed
+        )
+        return {
+            "deleted_keys": sorted(deleted_keys_set),
+            "failed": failed,
+            "failed_keys": sorted({item["object_key"] for item in failed}),
+            "aborted_multipart_count": aborted_multipart_count,
+            "failed_multipart": failed_multipart,
+            "permission_denied": permission_denied,
+        }
+
     def put_json_object(self, object_key: str, data: Dict[str, Any]) -> bool:
         """Best-effort persist small JSON metadata inside Backblaze B2 under temporary/."""
         validated_key = self.validate_object_key(object_key, required_prefix="temporary/")

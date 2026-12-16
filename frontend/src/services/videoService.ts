@@ -1,5 +1,10 @@
-import { apiClient, extractApiErrorMessage } from "@/services/apiClient";
-import type { DeleteVideoResponse, DownloadUrlResponse, VideoDetailResponse } from "@/types/api";
+import { apiClient, extractApiErrorMessage, toApiRequestError } from "@/services/apiClient";
+import type {
+  DeleteVideoResponse,
+  DownloadUrlResponse,
+  VideoDetailResponse,
+  WorkspaceResetResponse,
+} from "@/types/api";
 
 export async function getVideoDetail(videoId: string): Promise<VideoDetailResponse> {
   try {
@@ -32,6 +37,18 @@ export async function deleteStoredVideo(
     return data;
   } catch (err) {
     throw new Error(extractApiErrorMessage(err, "Failed to delete stored video."));
+  }
+}
+
+export async function resetCloudWorkspace(): Promise<WorkspaceResetResponse> {
+  try {
+    const { data } = await apiClient.post<WorkspaceResetResponse>("/api/workspace/reset");
+    if (!data || data.reset !== true) {
+      throw toApiRequestError(new Error("Workspace reset was incomplete."), "Something went wrong, please try again later.");
+    }
+    return data;
+  } catch (err) {
+    throw toApiRequestError(err, "Something went wrong, please try again later.");
   }
 }
 

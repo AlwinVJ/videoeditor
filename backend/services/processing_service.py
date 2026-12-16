@@ -12,10 +12,10 @@ import uuid
 import cv2
 
 from config.settings import Settings, get_settings
-from core.utils import get_job_dir, safe_unlink
+from core.utils import clear_temp_directory, get_job_dir, safe_unlink
 from core.video_io import get_video_metadata, process_video
 from schemas.processing import BLUR_STRENGTH_MAP, BlurLevel, EffectType, JobStatus
-from services.storage_service import B2StorageService, StorageValidationError
+from services.storage_service import ALLOWED_PREFIXES, B2StorageService, StorageValidationError
 from services.video_service import VideoRecord, VideoService
 
 logger = logging.getLogger("aideo.processing")
@@ -27,6 +27,34 @@ class ActiveProcessingJobError(RuntimeError):
 
 class WorkspaceDeletionConflictError(RuntimeError):
     """Raised when attempting to delete a video workspace while a job is actively running."""
+
+
+class WorkspaceResetCancelledError(RuntimeError):
+    """Raised internally when a worker detects that a full workspace reset has invalidated its run."""
+
+
+class WorkspaceResetPartialError(RuntimeError):
+    """Raised when one or more cloud objects or multipart uploads failed during workspace reset."""
+
+    def __init__(
+        self,
+        *,
+        deleted_keys: List[str],
+        failed: List[Dict[str, str]],
+        failed_multipart: Optional[List[Dict[str, str]]] = None,
+        aborted_multipart_count: int = 0,
+        permission_denied: bool = False,
+    ) -> None:
+        self.deleted_keys = deleted_keys
+        self.failed = failed
+        self.failed_keys = sorted({item["object_key"] for item in failed if item.get("object_key")})
+        self.failed_multipart = failed_multipart or []
+        self.aborted_multipart_count = aborted_multipart_count
+        self.permission_denied = permission_denied
+        super().__init__(
+            f"Workspace reset could not remove {len(self.failed_keys)} object(s) "
+            f"and {len(self.failed_multipart)} multipart upload(s)."
+        )
 
 
 @dataclass
@@ -56,6 +84,8 @@ class JobRecord:
     background_video_id: Optional[str] = None
     interrupted: bool = False
     can_retry_from_source: bool = False
+    cancelled: bool = False
+    workspace_generation: int = 0
     _last_persisted_progress: int = field(default=-1, repr=False)
     _last_persisted_status: Optional[str] = field(default=None, repr=False)
     _last_persisted_stage: Optional[str] = field(default=None, repr=False)
@@ -85,6 +115,8 @@ class ProcessingService:
         self._futures: Dict[str, Future] = {}
         self._lock = Lock()
         self._shutting_down = False
+        self._resetting = False
+        self._workspace_generation = 0
         max_jobs = self.settings.MAX_CONCURRENT_JOBS
         # Cap heavy concurrent FFmpeg/MediaPipe work to MAX_CONCURRENT_JOBS while letting
         # queued tasks enter their wrapper thread immediately to log & report wait status.
@@ -110,6 +142,9 @@ class ProcessingService:
         return f"temporary/state/video_latest_job/{safe}.json"
 
     def _persist_job_state(self, rec: JobRecord, *, force: bool = False) -> None:
+        with self._lock:
+            if self._resetting or rec.cancelled or rec.workspace_generation != self._workspace_generation:
+                return
         status_val = rec.status.value if isinstance(rec.status, JobStatus) else str(rec.status)
         if not force:
             same_state = (
@@ -233,6 +268,12 @@ class ProcessingService:
         background_image_key: Optional[str] = None,
         background_video_id: Optional[str] = None,
     ) -> JobRecord:
+        with self._lock:
+            if self._resetting:
+                raise WorkspaceDeletionConflictError(
+                    "Workspace reset is in progress. Please wait before starting a new job."
+                )
+            gen = self._workspace_generation
         job_id = f"job_{uuid.uuid4().hex[:14]}"
         rec = JobRecord(
             job_id=job_id,
@@ -243,8 +284,13 @@ class ProcessingService:
             video_id=video_id,
             background_image_key=background_image_key,
             background_video_id=background_video_id,
+            workspace_generation=gen,
         )
         with self._lock:
+            if self._resetting or self._workspace_generation != gen:
+                raise WorkspaceDeletionConflictError(
+                    "Workspace reset is in progress. Please wait before starting a new job."
+                )
             self._jobs[job_id] = rec
         self._persist_job_state(rec, force=True)
         logger.info("Processing job created job_id=%s type=%s video_id=%s", job_id, job_type, video_id)
@@ -278,7 +324,7 @@ class ProcessingService:
         should_force_persist = False
         with self._lock:
             rec = self._jobs.get(job_id)
-            if not rec:
+            if not rec or rec.cancelled or rec.workspace_generation != self._workspace_generation:
                 return
             if status is not None and status != rec.status:
                 should_force_persist = True
@@ -522,12 +568,99 @@ class ProcessingService:
 
         with self._lock:
             rec = self._jobs.get(job_id)
-            if rec is None or rec.status == JobStatus.FAILED or self._shutting_down:
+            if (
+                rec is None
+                or rec.status == JobStatus.FAILED
+                or rec.cancelled
+                or rec.workspace_generation != self._workspace_generation
+                or self._resetting
+                or self._shutting_down
+            ):
                 self._concurrency_semaphore.release()
-                logger.warning("Aborting job_id=%s after slot acquire (cancelled or shutting down)", job_id)
+                logger.warning("Aborting job_id=%s after slot acquire (cancelled, reset, or shutting down)", job_id)
                 return False
         logger.info("Acquired worker slot job_id=%s", job_id)
         return True
+
+    def _assert_job_not_fenced(self, job_id: str) -> None:
+        with self._lock:
+            rec = self._jobs.get(job_id)
+            if (
+                self._resetting
+                or rec is None
+                or rec.cancelled
+                or rec.workspace_generation != self._workspace_generation
+            ):
+                raise WorkspaceResetCancelledError(
+                    f"Job '{job_id}' aborted because workspace was reset."
+                )
+
+    def reset_workspace(self) -> Dict[str, Any]:
+        """
+        Permanently delete all application-managed cloud storage objects, multipart uploads,
+        in-memory job/video records, and local temporary directories while fencing any
+        in-flight workers so deleted outputs cannot be recreated.
+        """
+        with self._lock:
+            if self._resetting:
+                raise WorkspaceDeletionConflictError(
+                    "Workspace reset is already in progress."
+                )
+            self._resetting = True
+            self._workspace_generation += 1
+            cleaned_job_count = len(self._jobs)
+            for rec in self._jobs.values():
+                rec.cancelled = True
+                if rec.status in {JobStatus.QUEUED, JobStatus.PROCESSING}:
+                    rec.status = JobStatus.FAILED
+                    rec.stage = "cancelled"
+                    rec.message = "Cancelled due to workspace reset."
+                    rec.error = "Workspace reset cancelled this job."
+            futures = list(self._futures.values())
+
+        for fut in futures:
+            fut.cancel()
+
+        self.video_service.begin_reset()
+        try:
+            purge_res = self.storage.purge_prefixes_completely(ALLOWED_PREFIXES)
+            if purge_res["failed"] or purge_res["failed_multipart"]:
+                raise WorkspaceResetPartialError(
+                    deleted_keys=purge_res["deleted_keys"],
+                    failed=purge_res["failed"],
+                    failed_multipart=purge_res["failed_multipart"],
+                    aborted_multipart_count=purge_res["aborted_multipart_count"],
+                    permission_denied=purge_res["permission_denied"],
+                )
+
+            with self._lock:
+                self._jobs.clear()
+                self._futures.clear()
+
+            cleaned_video_count = self.video_service.clear_all_state()
+            clear_temp_directory(self.settings.TEMP_DIR)
+
+            logger.info(
+                "Completed full workspace reset deleted_objects=%d aborted_multipart=%d cleared_jobs=%d cleared_videos=%d",
+                len(purge_res["deleted_keys"]),
+                purge_res["aborted_multipart_count"],
+                cleaned_job_count,
+                cleaned_video_count,
+            )
+            return {
+                "reset": True,
+                "deleted_keys": purge_res["deleted_keys"],
+                "deleted_count": len(purge_res["deleted_keys"]),
+                "failed_keys": [],
+                "aborted_multipart_count": purge_res["aborted_multipart_count"],
+                "cleaned_job_count": cleaned_job_count,
+                "cleaned_video_count": cleaned_video_count,
+                "message": "Workspace and all cloud storage data have been permanently deleted.",
+            }
+        finally:
+            self.video_service.end_reset()
+            with self._lock:
+                self._resetting = False
 
     def shutdown(self, wait: bool = False) -> None:
         with self._lock:
@@ -595,6 +728,7 @@ class ProcessingService:
 
         # Free intermediate inputs now that the encoded output is validated on disk
         self._cleanup_intermediate_paths(cleanup_intermediates)
+        self._assert_job_not_fenced(job_id)
 
         self.update_job(
             job_id,
@@ -619,6 +753,16 @@ class ProcessingService:
             input_key=source_record.object_key,
         )
 
+        try:
+            self._assert_job_not_fenced(job_id)
+        except WorkspaceResetCancelledError:
+            try:
+                self.storage.delete_object(output_key, purge_all_versions=True)
+            except Exception:
+                pass
+            self.cleanup_job_dir(job_dir)
+            raise
+
         self.update_job(
             job_id,
             stage="verifying",
@@ -627,6 +771,7 @@ class ProcessingService:
         )
 
         output_video_id = self.storage.new_identifier("vid")
+        self._assert_job_not_fenced(job_id)
         self.video_service.register_processed_video(
             video_id=output_video_id,
             object_key=output_key,
@@ -664,6 +809,11 @@ class ProcessingService:
         retain it for safe upload retry; otherwise clean up the entire job directory.
         """
         rec = self._jobs.get(job_id)
+        if isinstance(exc, WorkspaceResetCancelledError) or (
+            rec is not None and (rec.cancelled or rec.workspace_generation != self._workspace_generation)
+        ):
+            self.cleanup_job_dir(job_dir)
+            return
         retained_output = False
         if rec and rec.local_output_path:
             out_path = Path(rec.local_output_path)
@@ -849,6 +999,11 @@ class ProcessingService:
             self.video_service.link_background_asset(bg_record.video_id, source_record.video_id)
 
         with self._lock:
+            if self._resetting:
+                raise WorkspaceDeletionConflictError(
+                    "Workspace reset is in progress. Please wait before starting processing."
+                )
+            gen = self._workspace_generation
             for existing in self._jobs.values():
                 if (
                     existing.video_id == source_record.video_id
@@ -871,6 +1026,7 @@ class ProcessingService:
                 blur_strength=resolved_blur,
                 background_image_key=validated_bg_key,
                 background_video_id=bg_record.video_id if bg_record else None,
+                workspace_generation=gen,
             )
             self._jobs[job_id] = job
         self._persist_job_state(job, force=True)

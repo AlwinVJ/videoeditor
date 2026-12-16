@@ -15,6 +15,7 @@ from schemas.uploads import (
     PresignUploadResponse,
     VideoMetadataSummary,
 )
+from services.processing_service import WorkspaceDeletionConflictError
 from services.storage_service import (
     B2StorageService,
     StorageConfigurationError,
@@ -68,6 +69,8 @@ def presign_upload(
             asset_kind=payload.asset_kind,
         )
         return PresignUploadResponse(**res)
+    except WorkspaceDeletionConflictError as exc:
+        raise HTTPException(status_code=status.HTTP_409_CONFLICT, detail=str(exc)) from exc
     except StorageValidationError as exc:
         raise HTTPException(status_code=status.HTTP_400_BAD_REQUEST, detail=str(exc)) from exc
     except StorageConfigurationError as exc:
@@ -94,6 +97,8 @@ def complete_upload(
             asset_kind=payload.asset_kind,
         )
         return _build_complete_response(record, payload.asset_kind, storage)
+    except WorkspaceDeletionConflictError as exc:
+        raise HTTPException(status_code=status.HTTP_409_CONFLICT, detail=str(exc)) from exc
     except StorageValidationError as exc:
         raise HTTPException(status_code=status.HTTP_400_BAD_REQUEST, detail=str(exc)) from exc
     except StorageNotFoundError as exc:
@@ -120,6 +125,8 @@ def init_multipart_upload(
             requested_part_size_bytes=payload.part_size_bytes,
         )
         return MultipartInitResponse(**res)
+    except WorkspaceDeletionConflictError as exc:
+        raise HTTPException(status_code=status.HTTP_409_CONFLICT, detail=str(exc)) from exc
     except StorageValidationError as exc:
         raise HTTPException(status_code=status.HTTP_400_BAD_REQUEST, detail=str(exc)) from exc
     except StorageConfigurationError as exc:

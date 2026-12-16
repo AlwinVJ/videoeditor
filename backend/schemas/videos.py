@@ -37,3 +37,14 @@ class DeleteVideoResponse(BaseModel):
     deleted_video_ids: List[str] = Field(default_factory=list)
     cleaned_job_count: int = 0
     message: str
+
+
+class WorkspaceResetResponse(BaseModel):
+    reset: bool
+    deleted_keys: List[str] = Field(default_factory=list)
+    deleted_count: int = 0
+    failed_keys: List[str] = Field(default_factory=list)
+    aborted_multipart_count: int = 0
+    cleaned_job_count: int = 0
+    cleaned_video_count: int = 0
+    message: str
