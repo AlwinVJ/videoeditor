@@ -15,7 +15,12 @@ from config.settings import Settings, get_settings
 from core.utils import clear_temp_directory, get_job_dir, safe_unlink
 from core.video_io import get_video_metadata, process_video, validate_video_file
 from schemas.processing import BLUR_STRENGTH_MAP, BlurLevel, EffectType, JobStatus
-from services.storage_service import ALLOWED_PREFIXES, B2StorageService, StorageValidationError
+from services.storage_service import (
+    ALLOWED_PREFIXES,
+    B2StorageService,
+    StorageNotFoundError,
+    StorageValidationError,
+)
 from services.video_service import VideoRecord, VideoService
 
 logger = logging.getLogger("aideo.processing")
@@ -235,6 +240,29 @@ class ProcessingService:
             )
 
         is_completed = status_enum == JobStatus.COMPLETED and bool(data.get("output_video_id"))
+        rendering_completed = bool(data.get("rendering_completed", is_completed))
+        output_persisted = bool(data.get("output_persisted", is_completed))
+        preview_available = bool(data.get("preview_available", is_completed))
+        download_available = bool(data.get("download_available", is_completed))
+        delivery_error = data.get("delivery_error")
+        output_object_key = data.get("output_object_key")
+        availability_changed = False
+
+        if is_completed and output_object_key:
+            try:
+                head_meta = self.storage.head_object(str(output_object_key))
+                if int(head_meta.get("content_length", 0) or 0) <= 0:
+                    raise StorageNotFoundError("Stored output file is empty.")
+            except StorageNotFoundError as exc:
+                output_persisted = False
+                preview_available = False
+                download_available = False
+                delivery_error = str(exc)
+                availability_changed = True
+            except Exception:
+                # Preserve recorded flags if B2 is transiently unreachable during hydration
+                pass
+
         rec = JobRecord(
             job_id=job_id,
             job_type=job_type,
@@ -247,7 +275,7 @@ class ProcessingService:
             segments=data.get("segments"),
             error=error,
             upload_retryable=bool(data.get("upload_retryable", False)) and not was_in_flight,
-            output_object_key=data.get("output_object_key"),
+            output_object_key=output_object_key,
             output_size_bytes=data.get("output_size_bytes"),
             output_metadata=data.get("output_metadata"),
             effect_applied=data.get("effect_applied"),
@@ -258,11 +286,11 @@ class ProcessingService:
             background_video_id=data.get("background_video_id"),
             interrupted=interrupted,
             can_retry_from_source=can_retry,
-            rendering_completed=bool(data.get("rendering_completed", is_completed)),
-            output_persisted=bool(data.get("output_persisted", is_completed)),
-            preview_available=bool(data.get("preview_available", is_completed)),
-            download_available=bool(data.get("download_available", is_completed)),
-            delivery_error=data.get("delivery_error"),
+            rendering_completed=rendering_completed,
+            output_persisted=output_persisted,
+            preview_available=preview_available,
+            download_available=download_available,
+            delivery_error=delivery_error,
             created_at=str(data.get("created_at") or datetime.now(timezone.utc).isoformat()),
             updated_at=datetime.now(timezone.utc).isoformat()
             if was_in_flight
@@ -271,7 +299,7 @@ class ProcessingService:
         with self._lock:
             self._jobs.setdefault(job_id, rec)
             hydrated = self._jobs[job_id]
-        if was_in_flight:
+        if was_in_flight or availability_changed:
             self._persist_job_state(hydrated, force=True)
         return hydrated
 
@@ -903,7 +931,11 @@ class ProcessingService:
                 preview_available=False,
                 download_available=False,
                 delivery_error=str(exc),
-                can_retry_from_source=bool(rec and rec.video_id and rec.job_type == "video_effect"),
+                can_retry_from_source=bool(
+                    rec
+                    and rec.video_id
+                    and rec.job_type in {"video_effect", "transcription", "broll_compose"}
+                ),
                 clear_local_output=True,
             )
             self.cleanup_job_dir(job_dir)

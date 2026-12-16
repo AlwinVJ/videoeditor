@@ -107,13 +107,16 @@ export function AppLayout() {
       }
     };
     run();
-    // Auto-resume any persisted in-flight jobs if browser was reloaded mid-processing
+    // Auto-resume any persisted in-flight jobs or refresh stale video URLs after reload
     const initState = useAppStore.getState();
     if (
       initState.processingJobId ||
       initState.brollTranscriptionJobId ||
       initState.brollComposeJobId ||
-      (initState.sourceVideo && initState.processingStatus === "queued")
+      initState.sourceVideo ||
+      initState.processedVideo ||
+      initState.brollTargetVideo ||
+      initState.brollOutputVideo
     ) {
       void recoverWorkspaceJobsAndUrls(() => navigate("/preview"));
     }
