@@ -38,11 +38,11 @@ export function ConfirmDialog({
   const [typedConfirmation, setTypedConfirmation] = useState("");
 
   useEffect(() => {
-    if (!open) {
-      setTypedConfirmation("");
-      return;
-    }
     setTypedConfirmation("");
+  }, [open]);
+
+  useEffect(() => {
+    if (!open) return;
     const handleKeyDown = (e: KeyboardEvent) => {
       if (e.key === "Escape" && !confirming) {
         onCancel();

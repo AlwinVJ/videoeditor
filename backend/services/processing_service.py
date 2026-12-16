@@ -723,6 +723,7 @@ class ProcessingService:
         upload and verify the output in Backblaze B2, register VideoRecord, and clean up.
         Retains local_output via JobRecord metadata if B2 upload fails so it can be retried.
         """
+        self._assert_job_not_fenced(job_id)
         out_size = self.storage.validate_local_file_for_upload(local_output)
         resolved_meta = out_meta if out_meta is not None else get_video_metadata(local_output)
 

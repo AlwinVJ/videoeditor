@@ -16,8 +16,10 @@ import { apiClient, classifyApiConnectionError, extractApiErrorMessage } from "@
 import { isValidHealthResponse } from "@/services/healthService";
 import { UploadCancelledError, uploadAssetToB2, type UploadStatusState } from "@/services/uploadService";
 import { GENERIC_ERROR_MESSAGE, sanitizeDiagnosticString } from "@/utils/errors";
-import { useAppStore } from "@/store/useAppStore";
+import { useAppStore, WORKSPACE_STORAGE_KEY } from "@/store/useAppStore";
+import { useEditorWorkflow } from "@/hooks/useWorkflowHandlers";
 import * as healthService from "@/services/healthService";
+import * as processingService from "@/services/processingService";
 import * as videoService from "@/services/videoService";
 
 const MOCK_LIMITS = {
@@ -1292,5 +1294,237 @@ describe("AIdeo Frontend Application", () => {
     const banners = screen.getAllByText(GENERIC_ERROR_MESSAGE);
     expect(banners.length).toBeGreaterThanOrEqual(4);
     expect(document.body.textContent).not.toMatch(/Groq Whisper|Pixabay HTTP 429|signal 11/i);
+  });
+
+  it("renders Light, Medium, Strong blur buttons without range slider and invalidates completed state cleanly", async () => {
+    useAppStore.getState().setSourceVideo({
+      videoId: "vid_blur_ui",
+      objectKey: "uploads/vid_blur_ui/original.mp4",
+      filename: "blur_ui.mp4",
+      sizeBytes: 512000,
+      contentType: "video/mp4",
+      previewUrl: "https://b2.example.com/blur_ui.mp4",
+      metadata: { width: 1280, height: 720, fps: 30, total_frames: 150, duration: 5 },
+      isProcessed: false,
+    });
+    useAppStore.getState().setEffect("blur");
+    useAppStore.getState().setBlurLevel("medium");
+
+    renderWithRouter("/editor");
+
+    expect(screen.queryByRole("slider", { name: "Blur Strength" })).toBeNull();
+    expect(screen.queryByText("55%")).not.toBeInTheDocument();
+
+    const lightBtn = screen.getByRole("button", { name: "Light" });
+    const mediumBtn = screen.getByRole("button", { name: "Medium" });
+    const strongBtn = screen.getByRole("button", { name: "Strong" });
+
+    expect(mediumBtn).toHaveAttribute("aria-pressed", "true");
+    expect(lightBtn).toHaveAttribute("aria-pressed", "false");
+
+    fireEvent.click(lightBtn);
+    expect(useAppStore.getState().blurLevel).toBe("light");
+    expect(lightBtn).toHaveAttribute("aria-pressed", "true");
+
+    // Completed video invalidated when switching to Strong, while keeping source video intact
+    useAppStore.getState().setProcessedVideo({
+      videoId: "vid_blur_out",
+      objectKey: "processed/job_1/output.mp4",
+      filename: "processed_blur_ui.mp4",
+      sizeBytes: 256000,
+      contentType: "video/mp4",
+      previewUrl: "https://b2.example.com/out.mp4",
+      metadata: null,
+      isProcessed: true,
+    });
+    useAppStore.getState().setProcessingState({ processingStatus: "completed", processingProgress: 100 });
+
+    fireEvent.click(strongBtn);
+    await waitFor(() => {
+      expect(useAppStore.getState().blurLevel).toBe("strong");
+      expect(useAppStore.getState().processingStatus).toBe("idle");
+      expect(useAppStore.getState().processedVideo).toBeNull();
+      expect(useAppStore.getState().sourceVideo?.videoId).toBe("vid_blur_ui");
+      expect(screen.getByRole("button", { name: /Process Video/i })).not.toBeDisabled();
+    });
+  });
+
+  it("handles offline detection, automatic reconnect recovery without duplicate submission, and retry from source", async () => {
+    const statusSpy = vi
+      .spyOn(processingService, "getProcessingStatus")
+      .mockResolvedValue({
+        job_id: "job_net_1",
+        job_type: "video_effect",
+        status: "completed",
+        stage: "completed",
+        progress: 100,
+        message: "Video processing completed successfully.",
+        video_id: "vid_net_src",
+        output_video_id: "vid_net_out",
+        error: null,
+        created_at: "2026-12-16T10:00:00Z",
+        updated_at: "2026-12-16T10:00:10Z",
+      });
+    const detailSpy = vi
+      .spyOn(videoService, "getVideoDetail")
+      .mockResolvedValue({
+        video_id: "vid_net_out",
+        filename: "processed_net.mp4",
+        download_filename: "processed_net.mp4",
+        content_type: "video/mp4",
+        size_bytes: 204800,
+        storage_prefix: "processed/",
+        is_processed: true,
+        source_video_id: "vid_net_src",
+        effect_applied: "blur",
+        metadata: { width: 1280, height: 720, fps: 30, total_frames: 150, duration: 5 },
+        preview_url: "https://b2.example.com/processed_net.mp4",
+        expires_in_seconds: 900,
+        created_at: "2026-12-16T10:00:10Z",
+      });
+    const startSpy = vi.spyOn(processingService, "startVideoProcessing");
+
+    useAppStore.getState().setSourceVideo({
+      videoId: "vid_net_src",
+      objectKey: "uploads/vid_net_src/original.mp4",
+      filename: "net.mp4",
+      sizeBytes: 512000,
+      contentType: "video/mp4",
+      previewUrl: "https://b2.example.com/net.mp4",
+      metadata: null,
+      isProcessed: false,
+    });
+    useAppStore.getState().setProcessingState({
+      processingJobId: "job_net_1",
+      processingStatus: "processing",
+      processingProgress: 45,
+      processingMessage: "Processing video frames...",
+    });
+
+    function ConnectedEditorHarness() {
+      const handlers = useEditorWorkflow();
+      return <EditorPage handlers={handlers} />;
+    }
+
+    render(
+      <MemoryRouter initialEntries={["/editor"]}>
+        <Routes>
+          <Route element={<AppLayout />}>
+            <Route path="/editor" element={<ConnectedEditorHarness />} />
+          </Route>
+        </Routes>
+      </MemoryRouter>
+    );
+
+    // Offline event pauses gracefully without marking failed
+    fireEvent(window, new Event("offline"));
+    await waitFor(() => {
+      expect(screen.getByText(/Connection lost/i)).toBeInTheDocument();
+      expect(useAppStore.getState().isOnline).toBe(false);
+    });
+
+    // Online event triggers automatic status recovery and retrieves completed output without duplicate /start
+    fireEvent(window, new Event("online"));
+    await waitFor(() => {
+      expect(statusSpy).toHaveBeenCalledWith("job_net_1");
+      expect(detailSpy).toHaveBeenCalledWith("vid_net_out");
+      expect(useAppStore.getState().processedVideo?.videoId).toBe("vid_net_out");
+      expect(useAppStore.getState().processingStatus).toBe("completed");
+    });
+    expect(startSpy).not.toHaveBeenCalled();
+
+    // Interrupted job shows explicit restart notice & Retry Processing restarts safely
+    const retrySpy = vi.spyOn(processingService, "retryProcessingFromSource").mockResolvedValue({
+      job_id: "job_net_retry",
+      job_type: "video_effect",
+      status: "completed",
+      stage: "completed",
+      progress: 100,
+      message: "Completed",
+      video_id: "vid_net_src",
+      output_video_id: "vid_net_out",
+      error: null,
+      created_at: "2026-12-16T10:01:00Z",
+      updated_at: "2026-12-16T10:01:10Z",
+    });
+
+    useAppStore.getState().setProcessingState({
+      processingJobId: "job_net_1",
+      processingStatus: "failed",
+      processingStage: "interrupted",
+      processingInterrupted: true,
+      processingCanRetryFromSource: true,
+    });
+
+    const retryBtn = await screen.findByRole("button", { name: /Retry Processing/i });
+    fireEvent.click(retryBtn);
+    await waitFor(() => {
+      expect(retrySpy).toHaveBeenCalledWith("job_net_1");
+    });
+  });
+
+  it("supports About page Reset Workspace tooltip, RESET confirmation, failure handling, and full reset", async () => {
+    useAppStore.getState().setSourceVideo({
+      videoId: "vid_ws_reset",
+      objectKey: "uploads/vid_ws_reset/original.mp4",
+      filename: "ws.mp4",
+      sizeBytes: 1024,
+      contentType: "video/mp4",
+      previewUrl: "https://b2.example.com/ws.mp4",
+      metadata: null,
+      isProcessed: false,
+    });
+    expect(window.localStorage.getItem(WORKSPACE_STORAGE_KEY)).not.toBeNull();
+
+    const resetSpy = vi
+      .spyOn(videoService, "resetCloudWorkspace")
+      .mockRejectedValueOnce(new Error("Partial cloud failure"))
+      .mockResolvedValueOnce({
+        reset: true,
+        deleted_keys: ["uploads/vid_ws_reset/original.mp4"],
+        deleted_count: 1,
+        failed_keys: [],
+        aborted_multipart_count: 0,
+        cleaned_job_count: 1,
+        cleaned_video_count: 1,
+        message: "Workspace and all cloud storage data have been permanently deleted.",
+      });
+
+    renderWithRouter("/about");
+
+    const resetBtn = screen.getByRole("button", { name: /Reset Workspace/i });
+    fireEvent.mouseEnter(resetBtn.parentElement!);
+    expect(
+      screen.getByRole("tooltip")
+    ).toHaveTextContent(
+      "Warning: This action permanently deletes your stored videos, processing jobs, generated outputs, and workspace data. All processing will be lost, and you will need to start again from the beginning."
+    );
+
+    fireEvent.click(resetBtn);
+    expect(screen.getByText("Reset Entire Workspace?")).toBeInTheDocument();
+
+    const confirmBtn = screen.getByRole("button", { name: /Reset Everything/i });
+    expect(confirmBtn).toBeDisabled();
+
+    const confirmInput = screen.getByPlaceholderText("RESET");
+    fireEvent.change(confirmInput, { target: { value: "RESET" } });
+    expect(confirmBtn).not.toBeDisabled();
+
+    // First attempt fails -> keeps dialog open and preserves workspace state for safe retry
+    fireEvent.click(confirmBtn);
+    await waitFor(() => {
+      expect(screen.getByRole("alert")).toHaveTextContent(/incomplete|try again/i);
+    });
+    expect(useAppStore.getState().sourceVideo?.videoId).toBe("vid_ws_reset");
+
+    // Second attempt succeeds -> closes dialog, clears store + localStorage, shows success banner
+    fireEvent.click(screen.getByRole("button", { name: /Reset Everything/i }));
+    await waitFor(() => {
+      expect(resetSpy).toHaveBeenCalledTimes(2);
+      expect(screen.queryByText("Reset Entire Workspace?")).not.toBeInTheDocument();
+      expect(useAppStore.getState().sourceVideo).toBeNull();
+      expect(window.localStorage.getItem(WORKSPACE_STORAGE_KEY)).toBeNull();
+      expect(screen.getByText(/Workspace reset completed/i)).toBeInTheDocument();
+    });
   });
 });
