@@ -9,6 +9,7 @@ os.environ["VECLIB_MAXIMUM_THREADS"] = "1"
 os.environ["NUMEXPR_NUM_THREADS"] = "1"
 
 from pathlib import Path
+from threading import Lock
 import cv2
 import numpy as np
 
@@ -30,6 +31,7 @@ MODEL_PATH = str(Path(__file__).parent / "models" / "selfie_segmenter.tflite")
 
 # Cached singleton segmenter to avoid re-parsing TFLite weights on every run
 _SHARED_IMAGE_SEGMENTER = None
+_SEGMENTER_LOCK = Lock()
 
 worker_effect = "none"
 worker_bg_image = None
@@ -37,21 +39,27 @@ worker_blur_strength = 51
 
 
 def get_shared_segmenter():
-    """Retrieve or lazily create the shared MediaPipe ImageSegmenter instance."""
+    """Retrieve or lazily create the shared MediaPipe ImageSegmenter instance thread-safely."""
     global _SHARED_IMAGE_SEGMENTER
     if _SHARED_IMAGE_SEGMENTER is None:
-        base_options = python.BaseOptions(
-            model_asset_path=MODEL_PATH,
-            delegate=python.BaseOptions.Delegate.CPU,
-        )
-        # Confidence mask output is ~38% faster than category_mask on CPU XNNPACK
-        # and provides continuous foreground probabilities for smooth edge contours.
-        options = vision.ImageSegmenterOptions(
-            base_options=base_options,
-            output_category_mask=False,
-            output_confidence_masks=True,
-        )
-        _SHARED_IMAGE_SEGMENTER = vision.ImageSegmenter.create_from_options(options)
+        with _SEGMENTER_LOCK:
+            if _SHARED_IMAGE_SEGMENTER is None:
+                if not Path(MODEL_PATH).exists():
+                    raise FileNotFoundError(
+                        f"MediaPipe segmentation model file not found: {MODEL_PATH}"
+                    )
+                base_options = python.BaseOptions(
+                    model_asset_path=MODEL_PATH,
+                    delegate=python.BaseOptions.Delegate.CPU,
+                )
+                # Confidence mask output is ~38% faster than category_mask on CPU XNNPACK
+                # and provides continuous foreground probabilities for smooth edge contours.
+                options = vision.ImageSegmenterOptions(
+                    base_options=base_options,
+                    output_category_mask=False,
+                    output_confidence_masks=True,
+                )
+                _SHARED_IMAGE_SEGMENTER = vision.ImageSegmenter.create_from_options(options)
     return _SHARED_IMAGE_SEGMENTER
 
 

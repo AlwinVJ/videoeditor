@@ -1,4 +1,4 @@
-from concurrent.futures import ThreadPoolExecutor
+from concurrent.futures import Future, ThreadPoolExecutor
 from dataclasses import dataclass, field
 from datetime import datetime, timezone
 import logging
@@ -74,11 +74,16 @@ class ProcessingService:
         self.storage = storage or B2StorageService(settings=settings)
         self.video_service = video_service or VideoService(settings=settings, storage=self.storage)
         self._jobs: Dict[str, JobRecord] = {}
+        self._futures: Dict[str, Future] = {}
         self._lock = Lock()
+        self._shutting_down = False
         max_jobs = self.settings.MAX_CONCURRENT_JOBS
+        # Cap heavy concurrent FFmpeg/MediaPipe work to MAX_CONCURRENT_JOBS while letting
+        # queued tasks enter their wrapper thread immediately to log & report wait status.
+        self._executor_max_workers = max(2, max_jobs + 2)
         self._concurrency_semaphore = Semaphore(max_jobs)
         self._executor = ThreadPoolExecutor(
-            max_workers=max_jobs,
+            max_workers=self._executor_max_workers,
             thread_name_prefix="aideo-worker",
         )
 
@@ -231,8 +236,129 @@ class ProcessingService:
             self.cleanup_job_dir(job_dir)
         return len(matched)
 
-    def submit_background_task(self, fn: Callable[..., None], *args: Any, **kwargs: Any) -> None:
-        self._executor.submit(fn, *args, **kwargs)
+    def _ensure_executor(self) -> ThreadPoolExecutor:
+        with self._lock:
+            if self._shutting_down:
+                raise RuntimeError("Processing service is shutting down.")
+            if getattr(self._executor, "_shutdown", False):
+                logger.warning("Worker executor was closed unexpectedly; recreating worker pool.")
+                self._executor = ThreadPoolExecutor(
+                    max_workers=self._executor_max_workers,
+                    thread_name_prefix="aideo-worker",
+                )
+            return self._executor
+
+    def _on_worker_future_done(self, job_id: Optional[str], fut: Future) -> None:
+        if job_id:
+            with self._lock:
+                self._futures.pop(job_id, None)
+        if fut.cancelled():
+            if job_id:
+                rec = self._jobs.get(job_id)
+                if rec and rec.status in {JobStatus.QUEUED, JobStatus.PROCESSING}:
+                    self.update_job(
+                        job_id,
+                        status=JobStatus.FAILED,
+                        stage="failed",
+                        message="Processing job was cancelled before completion.",
+                        error="Processing worker task was cancelled.",
+                        upload_retryable=False,
+                    )
+            return
+
+        exc = fut.exception()
+        if exc is not None:
+            logger.error(
+                "Unhandled exception in worker future job_id=%s: %s",
+                job_id or "-",
+                exc,
+                exc_info=exc,
+            )
+            if job_id:
+                rec = self._jobs.get(job_id)
+                if rec and rec.status in {JobStatus.QUEUED, JobStatus.PROCESSING}:
+                    self.handle_job_failure(
+                        job_id,
+                        Path(rec.job_dir_path) if rec.job_dir_path else (self.settings.TEMP_DIR / "jobs" / job_id),
+                        exc if isinstance(exc, Exception) else RuntimeError(str(exc)),
+                        default_message="Video processing worker failed unexpectedly.",
+                    )
+
+    def submit_background_task(
+        self,
+        fn: Callable[..., None],
+        *args: Any,
+        job_id: Optional[str] = None,
+        **kwargs: Any,
+    ) -> Future:
+        try:
+            executor = self._ensure_executor()
+            future = executor.submit(fn, *args, **kwargs)
+        except Exception as exc:
+            logger.exception("Failed to submit background worker job_id=%s: %s", job_id or "-", exc)
+            if job_id:
+                self.update_job(
+                    job_id,
+                    status=JobStatus.FAILED,
+                    stage="failed",
+                    message="Unable to start background processing worker.",
+                    error=str(exc),
+                    upload_retryable=False,
+                )
+            raise RuntimeError("Failed to schedule background processing task.") from exc
+
+        if job_id:
+            with self._lock:
+                self._futures[job_id] = future
+        future.add_done_callback(lambda fut: self._on_worker_future_done(job_id, fut))
+        logger.info("Submitted background worker task job_id=%s", job_id or "-")
+        return future
+
+    def acquire_worker_slot(self, job_id: str) -> bool:
+        """
+        Acquire the concurrency-bounded processing slot, updating queue wait status
+        if another heavy job holds the semaphore. Returns False if job was aborted while waiting.
+        """
+        logger.info("Worker thread started waiting for slot job_id=%s", job_id)
+        if not self._concurrency_semaphore.acquire(blocking=False):
+            logger.info("Job job_id=%s queued behind an active worker slot", job_id)
+            self.update_job(
+                job_id,
+                status=JobStatus.QUEUED,
+                stage="queued",
+                message="Waiting in queue for another processing job to finish...",
+            )
+            self._concurrency_semaphore.acquire()
+
+        with self._lock:
+            rec = self._jobs.get(job_id)
+            if rec is None or rec.status == JobStatus.FAILED or self._shutting_down:
+                self._concurrency_semaphore.release()
+                logger.warning("Aborting job_id=%s after slot acquire (cancelled or shutting down)", job_id)
+                return False
+        logger.info("Acquired worker slot job_id=%s", job_id)
+        return True
+
+    def shutdown(self, wait: bool = False) -> None:
+        with self._lock:
+            self._shutting_down = True
+            active_jobs = [
+                rec.job_id
+                for rec in self._jobs.values()
+                if rec.status in {JobStatus.QUEUED, JobStatus.PROCESSING}
+            ]
+        for jid in active_jobs:
+            self.update_job(
+                jid,
+                status=JobStatus.FAILED,
+                stage="failed",
+                message="Processing interrupted due to server shutdown.",
+                error="Processing worker stopped because the server shut down.",
+            )
+        try:
+            self._executor.shutdown(wait=wait, cancel_futures=not wait)
+        except Exception as exc:
+            logger.warning("Error during worker executor shutdown: %s", exc)
 
     @staticmethod
     def cleanup_job_dir(job_dir: Path) -> None:
@@ -399,18 +525,19 @@ class ProcessingService:
             clear_error=True,
             upload_retryable=False,
         )
-        self.submit_background_task(self._run_retry_upload_worker, job_id)
+        self.submit_background_task(self._run_retry_upload_worker, job_id, job_id=job_id)
         return self.get_job(job_id)
 
     def _run_retry_upload_worker(self, job_id: str) -> None:
-        rec = self.get_job(job_id)
-        job_dir = Path(rec.job_dir_path) if rec.job_dir_path else get_job_dir(self.settings.TEMP_DIR, job_id)
+        job_dir: Optional[Path] = None
         acquired = False
         try:
-            self._concurrency_semaphore.acquire()
-            acquired = True
+            acquired = self.acquire_worker_slot(job_id)
+            if not acquired:
+                return
 
             rec = self.get_job(job_id)
+            job_dir = Path(rec.job_dir_path) if rec.job_dir_path else get_job_dir(self.settings.TEMP_DIR, job_id)
             if not rec.video_id or not rec.local_output_path:
                 raise FileNotFoundError("Missing job metadata for upload retry.")
             source_record = self.video_service.get_record(rec.video_id)
@@ -448,7 +575,7 @@ class ProcessingService:
             logger.exception("Retry cloud upload failed for job=%s: %s", job_id, exc)
             self.handle_job_failure(
                 job_id,
-                job_dir,
+                job_dir or (self.settings.TEMP_DIR / "jobs" / job_id),
                 exc,
                 default_message="Failed to retry cloud storage upload.",
             )
@@ -534,6 +661,7 @@ class ProcessingService:
             effect.value,
             resolved_blur,
             validated_bg_key,
+            job_id=job.job_id,
         )
         return job
 
@@ -545,12 +673,14 @@ class ProcessingService:
         blur_strength: int,
         bg_image_key: Optional[str],
     ) -> None:
-        job_dir = get_job_dir(self.settings.TEMP_DIR, job_id)
+        job_dir: Optional[Path] = None
         acquired = False
         try:
-            self._concurrency_semaphore.acquire()
-            acquired = True
+            acquired = self.acquire_worker_slot(job_id)
+            if not acquired:
+                return
 
+            job_dir = get_job_dir(self.settings.TEMP_DIR, job_id)
             source_record = self.video_service.get_record(video_id)
             self.update_job(
                 job_id,
@@ -636,7 +766,7 @@ class ProcessingService:
             logger.exception("Video processing failed for job=%s: %s", job_id, exc)
             self.handle_job_failure(
                 job_id,
-                job_dir,
+                job_dir or (self.settings.TEMP_DIR / "jobs" / job_id),
                 exc,
                 default_message="Video processing failed.",
             )

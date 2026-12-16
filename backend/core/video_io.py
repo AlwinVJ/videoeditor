@@ -1,6 +1,7 @@
 import os
 from pathlib import Path
 import shutil
+import subprocess
 import time
 import cv2
 import numpy as np
@@ -181,17 +182,20 @@ def process_video(
                 if frame_count % update_interval == 0 or frame_count == total_frames:
                     progress_callback(min(frame_count / total_frames, 1.0))
 
-        # Close stdin to signal EOF to FFmpeg
+        # Close stdin to signal EOF to FFmpeg, then wait with bounded timeout
         if ffmpeg_proc and ffmpeg_proc.stdin:
             ffmpeg_proc.stdin.close()
+            ffmpeg_proc.stdin = None
 
-        # Wait for FFmpeg to finish multiplexing and writing the final file
-        stderr_bytes = ffmpeg_proc.stderr.read() if ffmpeg_proc.stderr else b""
-        ffmpeg_proc.stderr.close()
-        ffmpeg_proc.wait(timeout=120)
+        try:
+            _, stderr_bytes = ffmpeg_proc.communicate(timeout=120)
+        except subprocess.TimeoutExpired as exc:
+            ffmpeg_proc.kill()
+            ffmpeg_proc.communicate()
+            raise RuntimeError("FFmpeg encoding timed out while finalizing output video.") from exc
 
         if ffmpeg_proc.returncode != 0:
-            stderr_text = stderr_bytes.decode("utf-8", errors="replace")
+            stderr_text = (stderr_bytes or b"").decode("utf-8", errors="replace")
             raise RuntimeError(f"FFmpeg streaming encoding failed ({ffmpeg_proc.returncode}): {stderr_text[:300]}")
 
     finally:

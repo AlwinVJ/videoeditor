@@ -13,6 +13,7 @@ BACKEND_DIR = Path(__file__).resolve().parent
 if str(BACKEND_DIR) not in sys.path:
     sys.path.insert(0, str(BACKEND_DIR))
 
+from api.dependencies import get_processing_service
 from api.routes import broll, config, health, processing, uploads, videos
 from config.logging_config import setup_logging
 from config.settings import get_settings
@@ -36,7 +37,11 @@ async def lifespan(_app: FastAPI):
         settings.MAX_UPLOAD_SIZE_MB,
     )
     yield
-    # Clean ephemeral temp workspace on graceful shutdown
+    # Gracefully stop background worker pool & clean ephemeral temp workspace on shutdown
+    try:
+        get_processing_service().shutdown(wait=False)
+    except Exception as exc:
+        logger.warning("Failed shutting down processing service cleanly: %s", exc)
     clear_temp_directory(settings.TEMP_DIR)
     logger.info("Shutdown complete; temporary workspace cleaned.")
 

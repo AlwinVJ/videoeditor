@@ -68,16 +68,19 @@ class TranscriptionAndBrollService:
             self._run_transcription_worker,
             job.job_id,
             source_record.video_id,
+            job_id=job.job_id,
         )
         return job
 
     def _run_transcription_worker(self, job_id: str, video_id: str) -> None:
-        job_dir = get_job_dir(self.settings.TEMP_DIR, job_id)
+        job_dir: Optional[Path] = None
         acquired = False
         try:
-            self.processing_service._concurrency_semaphore.acquire()
-            acquired = True
+            acquired = self.processing_service.acquire_worker_slot(job_id)
+            if not acquired:
+                return
 
+            job_dir = get_job_dir(self.settings.TEMP_DIR, job_id)
             source_record = self.video_service.get_record(video_id)
             self.processing_service.update_job(
                 job_id,
@@ -122,7 +125,8 @@ class TranscriptionAndBrollService:
         finally:
             if acquired:
                 self.processing_service._concurrency_semaphore.release()
-            self.processing_service.cleanup_job_dir(job_dir)
+            if job_dir is not None:
+                self.processing_service.cleanup_job_dir(job_dir)
 
     def generate_keywords(self, transcript: List[Dict[str, Any]]) -> List[str]:
         return generate_keywords_from_transcript(
@@ -437,6 +441,7 @@ class TranscriptionAndBrollService:
                 progress_callback=on_progress,
             ),
             "broll",
+            job_id=job.job_id,
         )
         return job
 
@@ -477,6 +482,7 @@ class TranscriptionAndBrollService:
                 progress_callback=on_progress,
             ),
             "mixed_media",
+            job_id=job.job_id,
         )
         return job
 
@@ -487,12 +493,14 @@ class TranscriptionAndBrollService:
         render_fn: Any,
         effect_applied: str,
     ) -> None:
-        job_dir = get_job_dir(self.settings.TEMP_DIR, job_id)
+        job_dir: Optional[Path] = None
         acquired = False
         try:
-            self.processing_service._concurrency_semaphore.acquire()
-            acquired = True
+            acquired = self.processing_service.acquire_worker_slot(job_id)
+            if not acquired:
+                return
 
+            job_dir = get_job_dir(self.settings.TEMP_DIR, job_id)
             source_record = self.video_service.get_record(video_id)
             self.processing_service.update_job(
                 job_id,
@@ -542,7 +550,7 @@ class TranscriptionAndBrollService:
             logger.exception("Composition failed for job=%s: %s", job_id, exc)
             self.processing_service.handle_job_failure(
                 job_id,
-                job_dir,
+                job_dir or (self.settings.TEMP_DIR / "jobs" / job_id),
                 exc,
                 default_message="Video composition failed.",
             )
