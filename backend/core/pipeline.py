@@ -1,11 +1,13 @@
 import copy
 import hashlib
 import json
+import logging
 from pathlib import Path
 import re
 import socket
 import subprocess
 import textwrap
+import time
 from typing import Any, Callable, Dict, List, Optional, Tuple
 import urllib.error
 import urllib.parse
@@ -16,7 +18,9 @@ from PIL import Image, ImageColor, ImageDraw, ImageFont, ImageOps
 
 from core.audio import get_ffmpeg_executable, has_audio_stream
 from core.utils import generate_safe_filename, safe_unlink
-from core.video_io import compute_target_resolution, get_video_metadata
+from core.video_io import compute_target_resolution, get_video_metadata, validate_video_file
+
+logger = logging.getLogger("aideo.pipeline")
 
 DEFAULT_DOWNLOAD_TIMEOUT = 45
 
@@ -27,8 +31,10 @@ def _stream_download_url(
     label: str,
     timeout: int = DEFAULT_DOWNLOAD_TIMEOUT,
     min_cached_bytes: int = 1024,
+    max_attempts: int = 3,
+    retry_backoff_seconds: float = 0.6,
 ) -> Path:
-    """Resolve local file/URI or stream-download HTTP(S) asset to cached_path atomically."""
+    """Resolve local file/URI or stream-download HTTP(S) asset to cached_path atomically with retries."""
     if cached_path.exists() and cached_path.stat().st_size > min_cached_bytes:
         return cached_path
 
@@ -52,41 +58,85 @@ def _stream_download_url(
     }
     if "pixabay.com" in remote_url_str:
         headers["Referer"] = "https://pixabay.com/"
-    req = urllib.request.Request(remote_url_str, headers=headers)
 
-    try:
-        with urllib.request.urlopen(req, timeout=timeout) as response:
-            with open(tmp_download_path, "wb") as out_fh:
-                while True:
-                    chunk = response.read(65536)
-                    if not chunk:
-                        break
-                    out_fh.write(chunk)
+    attempts = max(1, int(max_attempts))
+    last_exc: Optional[Exception] = None
 
-        if not tmp_download_path.exists() or tmp_download_path.stat().st_size == 0:
+    for attempt in range(1, attempts + 1):
+        req = urllib.request.Request(remote_url_str, headers=headers)
+        try:
+            with urllib.request.urlopen(req, timeout=timeout) as response:
+                content_type = str(response.headers.get("Content-Type", "") or "").lower()
+                if content_type.startswith("text/html") or "application/json" in content_type:
+                    raise RuntimeError(
+                        f"Unexpected non-media content-type ({content_type}) while downloading {label}."
+                    )
+                expected_len_raw = response.headers.get("Content-Length")
+                expected_len = (
+                    int(expected_len_raw)
+                    if expected_len_raw and str(expected_len_raw).strip().isdigit()
+                    else None
+                )
+                bytes_written = 0
+                with open(tmp_download_path, "wb") as out_fh:
+                    while True:
+                        chunk = response.read(65536)
+                        if not chunk:
+                            break
+                        out_fh.write(chunk)
+                        bytes_written += len(chunk)
+
+            if not tmp_download_path.exists() or bytes_written == 0:
+                safe_unlink(tmp_download_path)
+                raise RuntimeError(f"Downloaded {label} is empty.")
+
+            if expected_len is not None and expected_len > 0 and bytes_written != expected_len:
+                safe_unlink(tmp_download_path)
+                raise RuntimeError(
+                    f"Incomplete download for {label}: received {bytes_written} of {expected_len} bytes."
+                )
+
+            if cached_path.exists():
+                safe_unlink(cached_path)
+            tmp_download_path.rename(cached_path)
+            return cached_path
+        except urllib.error.HTTPError as e:
             safe_unlink(tmp_download_path)
-            raise RuntimeError(f"Downloaded {label} is empty.")
+            is_retryable = e.code in {429, 500, 502, 503, 504}
+            last_exc = RuntimeError(f"Failed to download {label} (HTTP {e.code}): {e.reason}")
+            if is_retryable and attempt < attempts:
+                time.sleep(retry_backoff_seconds * (2 ** (attempt - 1)))
+                continue
+            raise last_exc from e
+        except urllib.error.URLError as e:
+            safe_unlink(tmp_download_path)
+            if isinstance(e.reason, socket.timeout):
+                last_exc = TimeoutError(f"Download timed out for {label}. Please try again.")
+            else:
+                last_exc = ConnectionError(
+                    f"Could not connect to download {label}. Please verify your internet connection."
+                )
+            if attempt < attempts:
+                time.sleep(retry_backoff_seconds * (2 ** (attempt - 1)))
+                continue
+            raise last_exc from e
+        except (socket.timeout, TimeoutError) as e:
+            safe_unlink(tmp_download_path)
+            last_exc = TimeoutError(f"Download timed out for {label}. Please try again.")
+            if attempt < attempts:
+                time.sleep(retry_backoff_seconds * (2 ** (attempt - 1)))
+                continue
+            raise last_exc from e
+        except Exception as e:
+            safe_unlink(tmp_download_path)
+            last_exc = RuntimeError(f"Unexpected error while downloading {label}: {str(e)}")
+            if attempt < attempts and "Incomplete download" in str(e):
+                time.sleep(retry_backoff_seconds * (2 ** (attempt - 1)))
+                continue
+            raise last_exc from e
 
-        if cached_path.exists():
-            safe_unlink(cached_path)
-        tmp_download_path.rename(cached_path)
-        return cached_path
-    except urllib.error.HTTPError as e:
-        safe_unlink(tmp_download_path)
-        raise RuntimeError(f"Failed to download {label} (HTTP {e.code}): {e.reason}") from e
-    except urllib.error.URLError as e:
-        safe_unlink(tmp_download_path)
-        if isinstance(e.reason, socket.timeout):
-            raise TimeoutError(f"Download timed out for {label}. Please try again.") from e
-        raise ConnectionError(
-            f"Could not connect to download {label}. Please verify your internet connection."
-        ) from e
-    except (socket.timeout, TimeoutError) as e:
-        safe_unlink(tmp_download_path)
-        raise TimeoutError(f"Download timed out for {label}. Please try again.") from e
-    except Exception as e:
-        safe_unlink(tmp_download_path)
-        raise RuntimeError(f"Unexpected error while downloading {label}: {str(e)}") from e
+    assert last_exc is not None
+    raise last_exc
 
 
 def _download_with_fallbacks(
@@ -95,8 +145,9 @@ def _download_with_fallbacks(
     label: str,
     timeout: int = DEFAULT_DOWNLOAD_TIMEOUT,
     min_cached_bytes: int = 1024,
+    validator: Optional[Callable[[Path], None]] = None,
 ) -> Path:
-    """Attempt downloading candidate URLs in priority order, falling back on CDN rate limits."""
+    """Attempt downloading candidate URLs in priority order, validating each candidate."""
     urls: List[str] = []
     seen = set()
     for raw in candidate_urls:
@@ -109,19 +160,33 @@ def _download_with_fallbacks(
     last_exc: Optional[Exception] = None
     for url in urls:
         try:
-            return _stream_download_url(
+            downloaded = _stream_download_url(
                 url,
                 cached_path,
                 label=label,
                 timeout=timeout,
                 min_cached_bytes=min_cached_bytes,
             )
+            if validator is not None:
+                try:
+                    validator(downloaded)
+                except Exception:
+                    if downloaded == cached_path:
+                        safe_unlink(cached_path)
+                    raise
+            return downloaded
         except Exception as exc:
             last_exc = exc
+            logger.warning("Candidate download failed for %s (%s): %s", label, url[:80], exc)
             continue
 
     assert last_exc is not None
     raise last_exc
+
+
+def validate_stock_video_asset(video_path: Path) -> Dict[str, Any]:
+    """Validate that a local/downloaded B-roll stock clip is a decodable non-empty video."""
+    return validate_video_file(video_path, check_decode=True)
 
 
 def download_stock_clip(
@@ -130,7 +195,7 @@ def download_stock_clip(
     timeout: int = DEFAULT_DOWNLOAD_TIMEOUT,
 ) -> Path:
     """
-    Acquire a stock clip video file on disk (local_path, cache, or remote download).
+    Acquire and structurally validate a stock clip video file on disk (local_path, cache, or remote URL).
     """
     if not isinstance(clip, dict):
         raise ValueError("Invalid stock clip: expected a dictionary.")
@@ -142,6 +207,7 @@ def download_stock_clip(
         if cand:
             p = Path(cand)
             if p.exists() and p.is_file() and p.stat().st_size > 0:
+                validate_stock_video_asset(p)
                 return p
 
     candidates = [
@@ -157,12 +223,20 @@ def download_stock_clip(
     temp_dir = Path(temp_dir)
     temp_dir.mkdir(parents=True, exist_ok=True)
     cached_path = temp_dir / f"stock_clip_{clip_id}.mp4"
+    if cached_path.exists():
+        try:
+            validate_stock_video_asset(cached_path)
+            return cached_path
+        except Exception:
+            safe_unlink(cached_path)
+
     return _download_with_fallbacks(
         candidates,
         cached_path,
         label=f"stock clip #{clip_id}",
         timeout=timeout,
         min_cached_bytes=1024,
+        validator=validate_stock_video_asset,
     )
 
 
@@ -508,8 +582,9 @@ def compose_broll_video(
     target_w = max(2, target_w)
     target_h = max(2, target_h)
 
-    # Validate and acquire each B-roll clip file
+    # Validate and acquire each B-roll clip file (isolating single bad stock assets when fallbacks exist)
     prepared_placements = []
+    acquisition_errors: List[str] = []
     total_clips = len(broll_placements)
 
     for idx, p in enumerate(broll_placements):
@@ -542,6 +617,8 @@ def compose_broll_video(
             end_time = min(end_time, orig_dur)
             if start_time >= end_time:
                 start_time = max(0.0, round(end_time - 0.1, 2))
+            if (end_time - start_time) < 0.1:
+                continue
 
         if progress_callback:
             dl_progress = 0.10 + (0.25 * ((idx + 1) / total_clips))
@@ -549,11 +626,22 @@ def compose_broll_video(
             progress_callback(dl_progress, f"Downloading & preparing {clip_name}...")
 
         is_image = str(clip_data.get("media_type") or "video").lower() == "image"
-        local_clip_file = (
-            download_stock_image(clip_data, temp_dir)
-            if is_image
-            else download_stock_clip(clip_data, temp_dir)
-        )
+        try:
+            local_clip_file = (
+                download_stock_image(clip_data, temp_dir)
+                if is_image
+                else download_stock_clip(clip_data, temp_dir)
+            )
+        except Exception as exc:
+            clip_id = clip_data.get("id", idx + 1)
+            logger.warning(
+                "Skipping unavailable or invalid B-roll asset #%s: %s",
+                clip_id,
+                exc,
+            )
+            acquisition_errors.append(f"Clip #{clip_id}: {exc}")
+            continue
+
         prepared_placements.append({
             "file": local_clip_file,
             "media_type": "image" if is_image else "video",
@@ -563,6 +651,11 @@ def compose_broll_video(
         })
 
     if not prepared_placements:
+        if acquisition_errors:
+            raise RuntimeError(
+                "All selected B-roll assets failed validation or download: "
+                + "; ".join(acquisition_errors[:3])
+            )
         raise ValueError("No valid B-roll clip placements could be prepared.")
 
     # De-collide & partition any overlapping placement intervals so no clip is occluded
