@@ -147,6 +147,12 @@ export interface JobStatusResponse {
   output_video_id: string | null;
   error: string | null;
   upload_retryable?: boolean;
+  effect?: string | null;
+  blur_level?: string | null;
+  blur_strength?: number | null;
+  background_image_key?: string | null;
+  interrupted?: boolean;
+  can_retry_from_source?: boolean;
   created_at: string;
   updated_at: string;
 }
@@ -310,6 +316,8 @@ export interface BrollJobStatusResponse {
   output_video_id: string | null;
   error: string | null;
   upload_retryable?: boolean;
+  interrupted?: boolean;
+  can_retry_from_source?: boolean;
   created_at: string;
   updated_at: string;
 }

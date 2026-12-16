@@ -131,6 +131,8 @@ class BrollJobStatusResponse(BaseModel):
     output_video_id: Optional[str] = None
     error: Optional[str] = None
     upload_retryable: bool = False
+    interrupted: bool = False
+    can_retry_from_source: bool = False
     created_at: str
     updated_at: str
 

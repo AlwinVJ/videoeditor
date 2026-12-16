@@ -1,5 +1,6 @@
 from datetime import datetime, timezone
 import hashlib
+import json
 import logging
 from pathlib import Path
 import re
@@ -1150,6 +1151,46 @@ class B2StorageService:
                 return None
             chunk = body.read()
             return chunk if isinstance(chunk, (bytes, bytearray)) else None
+        except Exception:
+            return None
+
+    def put_json_object(self, object_key: str, data: Dict[str, Any]) -> bool:
+        """Best-effort persist small JSON metadata inside Backblaze B2 under temporary/."""
+        validated_key = self.validate_object_key(object_key, required_prefix="temporary/")
+        if self._injected_s3_client is None and self.settings.missing_b2_fields():
+            return False
+        try:
+            payload = json.dumps(data, separators=(",", ":")).encode("utf-8")
+            self.client.put_object(
+                Bucket=self.bucket_name,
+                Key=validated_key,
+                Body=payload,
+                ContentType="application/json",
+            )
+            return True
+        except Exception as exc:
+            logger.debug("Non-fatal state persist skip key=%s: %s", validated_key, exc)
+            return False
+
+    def get_json_object(self, object_key: str) -> Optional[Dict[str, Any]]:
+        """Best-effort retrieve JSON metadata persisted under temporary/."""
+        validated_key = self.validate_object_key(object_key, required_prefix="temporary/")
+        if self._injected_s3_client is None and self.settings.missing_b2_fields():
+            return None
+        try:
+            resp = self.client.get_object(Bucket=self.bucket_name, Key=validated_key)
+            body = resp.get("Body") if isinstance(resp, dict) else None
+            if body is None or not hasattr(body, "read"):
+                return None
+            raw = body.read()
+            if isinstance(raw, bytearray):
+                raw = bytes(raw)
+            if not isinstance(raw, (bytes, str)):
+                return None
+            if isinstance(raw, bytes):
+                raw = raw.decode("utf-8")
+            parsed = json.loads(raw)
+            return parsed if isinstance(parsed, dict) else None
         except Exception:
             return None
 

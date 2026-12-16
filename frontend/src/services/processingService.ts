@@ -1,4 +1,4 @@
-import { apiClient, extractApiErrorMessage } from "@/services/apiClient";
+import { apiClient, toApiRequestError } from "@/services/apiClient";
 import type { JobStatusResponse, StartProcessingRequest } from "@/types/api";
 
 export async function startVideoProcessing(
@@ -11,7 +11,7 @@ export async function startVideoProcessing(
     );
     return data;
   } catch (err) {
-    throw new Error(extractApiErrorMessage(err, "Failed to start video processing."));
+    throw toApiRequestError(err, "Something went wrong, please try again later.");
   }
 }
 
@@ -20,7 +20,33 @@ export async function getProcessingStatus(jobId: string): Promise<JobStatusRespo
     const { data } = await apiClient.get<JobStatusResponse>(`/api/processing/${jobId}`);
     return data;
   } catch (err) {
-    throw new Error(extractApiErrorMessage(err, "Failed to fetch processing job status."));
+    throw toApiRequestError(err, "Something went wrong, please try again later.");
+  }
+}
+
+export async function getLatestProcessingJobForVideo(
+  videoId: string
+): Promise<JobStatusResponse | null> {
+  try {
+    const { data } = await apiClient.get<JobStatusResponse>(
+      `/api/processing/video/${videoId}/latest`
+    );
+    return data;
+  } catch (err) {
+    const wrapped = toApiRequestError(err, "Something went wrong, please try again later.");
+    if (wrapped.status === 404) {
+      return null;
+    }
+    throw wrapped;
+  }
+}
+
+export async function retryProcessingFromSource(jobId: string): Promise<JobStatusResponse> {
+  try {
+    const { data } = await apiClient.post<JobStatusResponse>(`/api/processing/${jobId}/retry`);
+    return data;
+  } catch (err) {
+    throw toApiRequestError(err, "Something went wrong, please try again later.");
   }
 }
 
@@ -31,6 +57,6 @@ export async function retryProcessingUpload(jobId: string): Promise<JobStatusRes
     );
     return data;
   } catch (err) {
-    throw new Error(extractApiErrorMessage(err, "Failed to retry cloud storage upload."));
+    throw toApiRequestError(err, "Something went wrong, please try again later.");
   }
 }

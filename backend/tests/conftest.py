@@ -93,11 +93,15 @@ def mock_b2_store():
             )
         # Preserve mocked uploaded size if pre-seeded in tests; default to part count * 16 MiB
         existing = objects.get(Key, {})
-        objects[Key] = {
+        entry = {
             "size": existing.get("size", len(parts) * 16 * 1024 * 1024),
             "content_type": session["content_type"],
-            "bytes": existing.get("bytes", b"mock-multipart-video"),
         }
+        if "bytes" in existing:
+            entry["bytes"] = existing["bytes"]
+        if "local_fixture" in existing:
+            entry["local_fixture"] = existing["local_fixture"]
+        objects[Key] = entry
         return {"ETag": '"mock-mpu-etag"'}
 
     def abort_multipart_upload(Bucket, Key, UploadId):
@@ -158,6 +162,44 @@ def mock_b2_store():
         objects.pop(Key, None)
         return {}
 
+    def put_object(Bucket, Key, Body=b"", ContentType="application/json"):
+        raw = Body.encode("utf-8") if isinstance(Body, str) else bytes(Body)
+        objects[Key] = {
+            "size": len(raw),
+            "content_type": ContentType,
+            "bytes": raw,
+        }
+        return {"ETag": '"mock-put-etag"'}
+
+    def get_object(Bucket, Key, Range=None):
+        import io
+        from botocore.exceptions import ClientError
+
+        if isinstance(s3.get_object.return_value, dict):
+            return s3.get_object.return_value
+        if not Key.startswith("temporary/"):
+            return {"Body": None}
+        if Key not in objects:
+            raise ClientError(
+                {"Error": {"Code": "NoSuchKey", "Message": "Missing"}},
+                "GetObject",
+            )
+        raw = objects[Key].get("bytes", b"")
+        return {"Body": io.BytesIO(raw), "ContentLength": len(raw)}
+
+    def list_objects_v2(Bucket, Prefix="", MaxKeys=1000, ContinuationToken=None):
+        matched = sorted(k for k in objects if k.startswith(Prefix))
+        contents = [{"Key": k, "Size": objects[k].get("size", 0)} for k in matched[:MaxKeys]]
+        return {"Contents": contents, "IsTruncated": False}
+
+    def list_multipart_uploads(Bucket, Prefix=""):
+        matched = [
+            {"Key": meta["key"], "UploadId": uid}
+            for uid, meta in multipart_uploads.items()
+            if meta["key"].startswith(Prefix)
+        ]
+        return {"Uploads": matched, "IsTruncated": False}
+
     s3.generate_presigned_url.side_effect = generate_presigned_url
     s3.create_multipart_upload.side_effect = create_multipart_upload
     s3.complete_multipart_upload.side_effect = complete_multipart_upload
@@ -168,6 +210,10 @@ def mock_b2_store():
     s3.list_object_versions.side_effect = list_object_versions
     s3.delete_objects.side_effect = delete_objects
     s3.delete_object.side_effect = delete_object
+    s3.put_object.side_effect = put_object
+    s3.get_object.side_effect = get_object
+    s3.list_objects_v2.side_effect = list_objects_v2
+    s3.list_multipart_uploads.side_effect = list_multipart_uploads
 
     return s3, objects
 

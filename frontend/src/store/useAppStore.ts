@@ -36,12 +36,120 @@ export interface BackgroundImageAsset {
   previewLocalUrl?: string;
 }
 
+export const WORKSPACE_STORAGE_KEY = "aideo_workspace_state_v1";
+
+interface PersistedWorkspaceSnapshot {
+  sourceVideo: VideoAsset | null;
+  processedVideo: VideoAsset | null;
+  backgroundImage: Omit<BackgroundImageAsset, "previewLocalUrl"> | null;
+  effect: EffectType;
+  blurLevel: BlurLevel;
+  previewMode: "comparison" | "processed_only";
+  processingJobId: string | null;
+  processingStatus: JobStatus | "idle";
+  processingStage: string | null;
+  processingProgress: number;
+  processingMessage: string;
+  processingUploadRetryable: boolean;
+  processingInterrupted: boolean;
+  processingCanRetryFromSource: boolean;
+  settingsChangedSinceProcess: boolean;
+  brollTargetVideo: VideoAsset | null;
+  brollOutputVideo: VideoAsset | null;
+  brollTranscriptionJobId: string | null;
+  brollTranscriptionStatus: JobStatus | "idle";
+  brollComposeJobId: string | null;
+  brollComposeStatus: JobStatus | "idle";
+  brollComposeStage: string | null;
+  brollComposeProgress: number;
+}
+
+export function loadPersistedWorkspace(): Partial<PersistedWorkspaceSnapshot> {
+  if (typeof window === "undefined" || !window.localStorage) return {};
+  try {
+    const raw = window.localStorage.getItem(WORKSPACE_STORAGE_KEY);
+    if (!raw) return {};
+    const parsed = JSON.parse(raw) as Partial<PersistedWorkspaceSnapshot>;
+    if (!parsed || typeof parsed !== "object") return {};
+    return parsed;
+  } catch {
+    return {};
+  }
+}
+
+export function clearPersistedWorkspace(): void {
+  if (typeof window === "undefined" || !window.localStorage) return;
+  try {
+    window.localStorage.removeItem(WORKSPACE_STORAGE_KEY);
+  } catch {
+    // Ignore storage access errors in restricted contexts
+  }
+}
+
+function savePersistedWorkspace(state: AppStoreState): void {
+  if (typeof window === "undefined" || !window.localStorage) return;
+  const hasAnyState = Boolean(
+    state.sourceVideo ||
+      state.processedVideo ||
+      state.backgroundImage ||
+      state.processingJobId ||
+      state.brollTargetVideo ||
+      state.brollOutputVideo ||
+      state.brollTranscriptionJobId ||
+      state.brollComposeJobId
+  );
+  if (!hasAnyState) {
+    clearPersistedWorkspace();
+    return;
+  }
+  const snapshot: PersistedWorkspaceSnapshot = {
+    sourceVideo: state.sourceVideo,
+    processedVideo: state.processedVideo,
+    backgroundImage: state.backgroundImage
+      ? {
+          videoId: state.backgroundImage.videoId,
+          objectKey: state.backgroundImage.objectKey,
+          filename: state.backgroundImage.filename,
+          sizeBytes: state.backgroundImage.sizeBytes,
+        }
+      : null,
+    effect: state.effect,
+    blurLevel: state.blurLevel,
+    previewMode: state.previewMode,
+    processingJobId: state.processingJobId,
+    processingStatus: state.processingStatus,
+    processingStage: state.processingStage,
+    processingProgress: state.processingProgress,
+    processingMessage: state.processingMessage,
+    processingUploadRetryable: state.processingUploadRetryable,
+    processingInterrupted: state.processingInterrupted,
+    processingCanRetryFromSource: state.processingCanRetryFromSource,
+    settingsChangedSinceProcess: state.settingsChangedSinceProcess,
+    brollTargetVideo: state.brollTargetVideo,
+    brollOutputVideo: state.brollOutputVideo,
+    brollTranscriptionJobId: state.brollTranscriptionJobId,
+    brollTranscriptionStatus: state.brollTranscriptionStatus,
+    brollComposeJobId: state.brollComposeJobId,
+    brollComposeStatus: state.brollComposeStatus,
+    brollComposeStage: state.brollComposeStage,
+    brollComposeProgress: state.brollComposeProgress,
+  };
+  try {
+    window.localStorage.setItem(WORKSPACE_STORAGE_KEY, JSON.stringify(snapshot));
+  } catch {
+    // Ignore quota or storage errors
+  }
+}
+
 interface AppStoreState {
-  // Backend connectivity & authoritative limits
+  // Connectivity & backend limits
+  isOnline: boolean;
+  connectionPaused: boolean;
   backendHealth: HealthResponse | null;
   backendHealthError: string | null;
   backendHealthErrorTitle: string | null;
   limitsConfig: LimitsConfigResponse | null;
+  setNetworkState: (patch: Partial<{ isOnline: boolean; connectionPaused: boolean }>) => void;
   setBackendHealth: (
     health: HealthResponse | null,
     error?: string | null,
@@ -65,6 +173,8 @@ interface AppStoreState {
   processingMessage: string;
   processingError: string | null;
   processingUploadRetryable: boolean;
+  processingInterrupted: boolean;
+  processingCanRetryFromSource: boolean;
   settingsChangedSinceProcess: boolean;
   videoDeleting: boolean;
   videoDeleteError: string | null;
@@ -118,6 +228,8 @@ interface AppStoreState {
     processingMessage: string;
     processingError: string | null;
     processingUploadRetryable: boolean;
+    processingInterrupted: boolean;
+    processingCanRetryFromSource: boolean;
     settingsChangedSinceProcess: boolean;
   }>) => void;
   setVideoDeletingState: (patch: Partial<{
@@ -237,11 +349,16 @@ const initialBrollData = {
   brollComposeUploadRetryable: false,
 };
 
+const persistedInitial = loadPersistedWorkspace();
+
 export const useAppStore = create<AppStoreState>((set, get) => ({
+  isOnline: typeof navigator !== "undefined" ? navigator.onLine : true,
+  connectionPaused: false,
   backendHealth: null,
   backendHealthError: null,
   backendHealthErrorTitle: null,
   limitsConfig: null,
+  setNetworkState: (patch) => set(patch),
   setBackendHealth: (health, error = null, errorTitle = null) =>
     set({
       backendHealth: health,
@@ -250,29 +367,37 @@ export const useAppStore = create<AppStoreState>((set, get) => ({
     }),
   setLimitsConfig: (limits) => set({ limitsConfig: limits }),
 
-  sourceVideo: null,
-  processedVideo: null,
-  backgroundImage: null,
-  effect: "blur",
-  blurLevel: "medium",
-  previewMode: "comparison",
+  sourceVideo: persistedInitial.sourceVideo ?? null,
+  processedVideo: persistedInitial.processedVideo ?? null,
+  backgroundImage: persistedInitial.backgroundImage ?? null,
+  effect: persistedInitial.effect ?? "blur",
+  blurLevel: persistedInitial.blurLevel ?? "medium",
+  previewMode: persistedInitial.previewMode ?? "comparison",
   uploadProgress: null,
   uploadStatusMessage: null,
-  processingJobId: null,
-  processingStatus: "idle",
-  processingStage: null,
-  processingProgress: 0,
-  processingMessage: "Ready",
+  processingJobId: persistedInitial.processingJobId ?? null,
+  processingStatus: persistedInitial.processingStatus ?? "idle",
+  processingStage: persistedInitial.processingStage ?? null,
+  processingProgress: persistedInitial.processingProgress ?? 0,
+  processingMessage: persistedInitial.processingMessage ?? "Ready",
   processingError: null,
-  processingUploadRetryable: false,
-  settingsChangedSinceProcess: false,
+  processingUploadRetryable: persistedInitial.processingUploadRetryable ?? false,
+  processingInterrupted: persistedInitial.processingInterrupted ?? false,
+  processingCanRetryFromSource: persistedInitial.processingCanRetryFromSource ?? false,
+  settingsChangedSinceProcess: persistedInitial.settingsChangedSinceProcess ?? false,
   videoDeleting: false,
   videoDeleteError: null,
   workspaceNotice: null,
 
-  brollTargetVideo: null,
-  brollOutputVideo: null,
+  brollTargetVideo: persistedInitial.brollTargetVideo ?? null,
+  brollOutputVideo: persistedInitial.brollOutputVideo ?? null,
   ...initialBrollData,
+  brollTranscriptionJobId: persistedInitial.brollTranscriptionJobId ?? null,
+  brollTranscriptionStatus: persistedInitial.brollTranscriptionStatus ?? "idle",
+  brollComposeJobId: persistedInitial.brollComposeJobId ?? null,
+  brollComposeStatus: persistedInitial.brollComposeStatus ?? "idle",
+  brollComposeStage: persistedInitial.brollComposeStage ?? null,
+  brollComposeProgress: persistedInitial.brollComposeProgress ?? 0,
 
   setSourceVideo: (video) =>
     set({
@@ -285,6 +410,8 @@ export const useAppStore = create<AppStoreState>((set, get) => ({
       processingMessage: "Ready",
       processingError: null,
       processingUploadRetryable: false,
+      processingInterrupted: false,
+      processingCanRetryFromSource: false,
       settingsChangedSinceProcess: false,
       videoDeleteError: null,
       workspaceNotice: video ? null : get().workspaceNotice,
@@ -305,6 +432,8 @@ export const useAppStore = create<AppStoreState>((set, get) => ({
       backgroundImage: bg,
       ...(shouldInvalidate
         ? {
+            processedVideo: null,
+            previewMode: "comparison" as const,
             processingJobId: null,
             processingStatus: "idle" as const,
             processingStage: null,
@@ -312,6 +441,8 @@ export const useAppStore = create<AppStoreState>((set, get) => ({
             processingMessage: "Settings updated. Click Process Video to reprocess.",
             processingError: null,
             processingUploadRetryable: false,
+            processingInterrupted: false,
+            processingCanRetryFromSource: false,
             settingsChangedSinceProcess: true,
           }
         : {}),
@@ -327,6 +458,8 @@ export const useAppStore = create<AppStoreState>((set, get) => ({
       effect,
       ...(shouldInvalidate
         ? {
+            processedVideo: null,
+            previewMode: "comparison" as const,
             processingJobId: null,
             processingStatus: "idle" as const,
             processingStage: null,
@@ -334,6 +467,8 @@ export const useAppStore = create<AppStoreState>((set, get) => ({
             processingMessage: "Settings updated. Click Process Video to reprocess.",
             processingError: null,
             processingUploadRetryable: false,
+            processingInterrupted: false,
+            processingCanRetryFromSource: false,
             settingsChangedSinceProcess: true,
           }
         : {}),
@@ -349,6 +484,8 @@ export const useAppStore = create<AppStoreState>((set, get) => ({
       blurLevel,
       ...(shouldInvalidate
         ? {
+            processedVideo: null,
+            previewMode: "comparison" as const,
             processingJobId: null,
             processingStatus: "idle" as const,
             processingStage: null,
@@ -356,6 +493,8 @@ export const useAppStore = create<AppStoreState>((set, get) => ({
             processingMessage: "Settings updated. Click Process Video to reprocess.",
             processingError: null,
             processingUploadRetryable: false,
+            processingInterrupted: false,
+            processingCanRetryFromSource: false,
             settingsChangedSinceProcess: true,
           }
         : {}),
@@ -391,13 +530,17 @@ export const useAppStore = create<AppStoreState>((set, get) => ({
       processingMessage: "Ready",
       processingError: null,
       processingUploadRetryable: false,
+      processingInterrupted: false,
+      processingCanRetryFromSource: false,
       settingsChangedSinceProcess: false,
+      connectionPaused: false,
       videoDeleting: false,
       videoDeleteError: null,
       brollTargetVideo: null,
       brollOutputVideo: null,
       ...initialBrollData,
     });
+    clearPersistedWorkspace();
   },
 
   transferProcessedToBroll: () => {
@@ -570,6 +713,11 @@ export const useAppStore = create<AppStoreState>((set, get) => ({
 
   resetAll: () => {
     get().resetVideoWorkspace();
-    set({ workspaceNotice: null });
+    set({ workspaceNotice: null, connectionPaused: false });
+    clearPersistedWorkspace();
   },
 }));
+
+useAppStore.subscribe((state) => {
+  savePersistedWorkspace(state);
+});

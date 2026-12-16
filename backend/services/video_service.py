@@ -371,10 +371,69 @@ class VideoService:
         )
         return aborted
 
+    @staticmethod
+    def _state_key_for_video(video_id: str) -> str:
+        safe = re.sub(r"[^a-zA-Z0-9_-]", "", video_id)
+        return f"temporary/state/videos/{safe}.json"
+
+    def _persist_record_state(self, record: VideoRecord) -> None:
+        try:
+            self.storage.put_json_object(
+                self._state_key_for_video(record.video_id),
+                {
+                    "video_id": record.video_id,
+                    "object_key": record.object_key,
+                    "filename": record.filename,
+                    "download_filename": record.download_filename,
+                    "content_type": record.content_type,
+                    "size_bytes": record.size_bytes,
+                    "asset_kind": record.asset_kind,
+                    "is_processed": record.is_processed,
+                    "source_video_id": record.source_video_id,
+                    "effect_applied": record.effect_applied,
+                    "metadata": record.metadata,
+                    "created_at": record.created_at,
+                },
+            )
+        except Exception:
+            pass
+
+    def _hydrate_record_state(self, video_id: str) -> Optional[VideoRecord]:
+        with self._lock:
+            if video_id in self._deleted_video_ids:
+                return None
+        data = self.storage.get_json_object(self._state_key_for_video(video_id))
+        if not data or data.get("video_id") != video_id or not data.get("object_key"):
+            return None
+        try:
+            self.storage.head_object(str(data["object_key"]))
+        except Exception:
+            return None
+        rec = VideoRecord(
+            video_id=str(data["video_id"]),
+            object_key=str(data["object_key"]),
+            filename=str(data.get("filename") or "video.mp4"),
+            download_filename=str(data.get("download_filename") or data.get("filename") or "video.mp4"),
+            content_type=str(data.get("content_type") or "video/mp4"),
+            size_bytes=int(data.get("size_bytes") or 0),
+            asset_kind=str(data.get("asset_kind") or "video"),
+            is_processed=bool(data.get("is_processed", False)),
+            source_video_id=data.get("source_video_id"),
+            effect_applied=data.get("effect_applied"),
+            metadata=data.get("metadata"),
+            created_at=str(data.get("created_at") or datetime.now(timezone.utc).isoformat()),
+        )
+        with self._lock:
+            if video_id in self._deleted_video_ids:
+                return None
+            self._records.setdefault(video_id, rec)
+            return self._records[video_id]
+
     def save_record(self, record: VideoRecord) -> None:
         with self._lock:
             self._records[record.video_id] = record
             self._deleted_video_ids.discard(record.video_id)
+        self._persist_record_state(record)
 
     def is_deleting_video(self, video_id: str) -> bool:
         with self._lock:
@@ -389,6 +448,8 @@ class VideoService:
     def get_record(self, video_id: str) -> VideoRecord:
         with self._lock:
             rec = self._records.get(video_id)
+        if not rec:
+            rec = self._hydrate_record_state(video_id)
         if not rec:
             raise KeyError(f"Video '{video_id}' was not found. It may have expired or been deleted.")
         return rec
@@ -655,6 +716,13 @@ class VideoService:
             cleaned_jobs = 0
             if processing_service is not None:
                 cleaned_jobs = processing_service.clear_jobs_for_videos(lineage_ids)
+
+            # Best-effort remove durable metadata manifests without polluting user-facing deleted_keys
+            for vid in deleted_video_ids:
+                try:
+                    self.storage.delete_object(self._state_key_for_video(vid), purge_all_versions=True)
+                except Exception:
+                    pass
 
             with self._lock:
                 self._deleted_video_ids.add(validated_video_id)

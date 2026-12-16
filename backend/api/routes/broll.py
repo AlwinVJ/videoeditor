@@ -323,6 +323,8 @@ def get_broll_job_status(
             output_video_id=job.output_video_id,
             error=job.error,
             upload_retryable=job.upload_retryable,
+            interrupted=bool(getattr(job, "interrupted", False)),
+            can_retry_from_source=bool(getattr(job, "can_retry_from_source", False)),
             created_at=job.created_at,
             updated_at=job.updated_at,
         )
@@ -359,6 +361,8 @@ def retry_broll_upload(
             output_video_id=job.output_video_id,
             error=job.error,
             upload_retryable=job.upload_retryable,
+            interrupted=bool(getattr(job, "interrupted", False)),
+            can_retry_from_source=bool(getattr(job, "can_retry_from_source", False)),
             created_at=job.created_at,
             updated_at=job.updated_at,
         )

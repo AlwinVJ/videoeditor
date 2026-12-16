@@ -82,6 +82,65 @@ async function probeReachableWithoutCors(baseUrl: string): Promise<boolean> {
   }
 }
 
+export class ApiRequestError extends Error {
+  status?: number;
+  code?: string;
+  isNetworkError: boolean;
+  isTimeout: boolean;
+
+  constructor(
+    message: string,
+    opts?: { status?: number; code?: string; isNetworkError?: boolean; isTimeout?: boolean }
+  ) {
+    super(message);
+    this.name = "ApiRequestError";
+    this.status = opts?.status;
+    this.code = opts?.code;
+    this.isNetworkError = Boolean(opts?.isNetworkError);
+    this.isTimeout = Boolean(opts?.isTimeout);
+  }
+}
+
+export function toApiRequestError(error: unknown, fallback = GENERIC_ERROR_MESSAGE): ApiRequestError {
+  logDiagnosticError("api", error);
+  if (error instanceof ApiRequestError) {
+    return error;
+  }
+  if (axios.isAxiosError(error)) {
+    const status = error.response?.status;
+    const isTimeout = error.code === "ECONNABORTED" || error.code === "ETIMEDOUT";
+    const isNetworkError = !error.response;
+    return new ApiRequestError(fallback, {
+      status,
+      code: error.code,
+      isNetworkError,
+      isTimeout,
+    });
+  }
+  const navigatorOffline = typeof navigator !== "undefined" && navigator.onLine === false;
+  return new ApiRequestError(fallback, { isNetworkError: navigatorOffline });
+}
+
+export function isTransientConnectionError(error: unknown): boolean {
+  if (typeof navigator !== "undefined" && navigator.onLine === false) {
+    return true;
+  }
+  if (error instanceof ApiRequestError) {
+    if (error.isNetworkError || error.isTimeout) return true;
+    if (typeof error.status === "number" && [408, 429, 502, 503, 504].includes(error.status)) {
+      return true;
+    }
+    return false;
+  }
+  if (axios.isAxiosError(error)) {
+    if (!error.response || error.code === "ECONNABORTED") return true;
+    if (error.response && [408, 429, 502, 503, 504].includes(error.response.status)) {
+      return true;
+    }
+  }
+  return false;
+}
+
 export function extractApiErrorMessage(
   error: unknown,
   _fallback = GENERIC_ERROR_MESSAGE

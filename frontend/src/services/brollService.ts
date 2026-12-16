@@ -1,4 +1,4 @@
-import { apiClient, extractApiErrorMessage } from "@/services/apiClient";
+import { apiClient, extractApiErrorMessage, toApiRequestError } from "@/services/apiClient";
 import type {
   BrollJobStatusResponse,
   CalculatedPlacement,
@@ -25,7 +25,7 @@ export async function getBrollJobStatus(jobId: string): Promise<BrollJobStatusRe
     const { data } = await apiClient.get<BrollJobStatusResponse>(`/api/broll/${jobId}`);
     return data;
   } catch (err) {
-    throw new Error(extractApiErrorMessage(err, "Failed to check B-roll job status."));
+    throw toApiRequestError(err, "Something went wrong, please try again later.");
   }
 }
 

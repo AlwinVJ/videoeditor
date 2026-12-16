@@ -18,6 +18,7 @@ export interface EditorActionHandlers {
   onCancelVideoUpload?: () => void;
   onUploadBgImage: (file: File) => Promise<void>;
   onProcessVideo: () => Promise<void>;
+  onRetryProcessingFromSource?: () => Promise<void>;
   onRetryProcessUpload?: () => Promise<void>;
   onDownloadProcessed: () => Promise<void>;
   onRefreshVideoUrls: () => Promise<void>;
@@ -56,6 +57,8 @@ export function EditorPage({ handlers }: { handlers?: EditorActionHandlers }) {
     processingProgress,
     processingMessage,
     processingUploadRetryable,
+    processingInterrupted,
+    processingCanRetryFromSource,
     settingsChangedSinceProcess,
     videoDeleting,
     videoDeleteError,
@@ -363,9 +366,21 @@ export function EditorPage({ handlers }: { handlers?: EditorActionHandlers }) {
                   )}
                   {processingStatus === "failed" && (
                     <div className="space-y-2.5">
-                      <StatusBanner variant="error" title={GENERIC_ERROR_MESSAGE} />
-                      {processingUploadRetryable && handlers?.onRetryProcessUpload && (
-                        <div className="flex justify-end">
+                      <StatusBanner
+                        variant="error"
+                        title={
+                          processingInterrupted
+                            ? "Processing interrupted before completion"
+                            : GENERIC_ERROR_MESSAGE
+                        }
+                        description={
+                          processingInterrupted
+                            ? "Server processing stopped before finishing. Your original uploaded video and settings are preserved — click Retry Processing to start a new attempt from the beginning."
+                            : undefined
+                        }
+                      />
+                      <div className="flex flex-wrap justify-end gap-2">
+                        {processingUploadRetryable && handlers?.onRetryProcessUpload && (
                           <Button
                             variant="secondary"
                             size="sm"
@@ -374,8 +389,23 @@ export function EditorPage({ handlers }: { handlers?: EditorActionHandlers }) {
                             <RotateCcw className="h-3.5 w-3.5" />
                             Retry Upload
                           </Button>
-                        </div>
-                      )}
+                        )}
+                        {!processingUploadRetryable &&
+                          (processingCanRetryFromSource || processingInterrupted) && (
+                            <Button
+                              variant="secondary"
+                              size="sm"
+                              onClick={() =>
+                                handlers?.onRetryProcessingFromSource
+                                  ? handlers.onRetryProcessingFromSource()
+                                  : handlers?.onProcessVideo()
+                              }
+                            >
+                              <RotateCcw className="h-3.5 w-3.5" />
+                              Retry Processing
+                            </Button>
+                          )}
+                      </div>
                     </div>
                   )}
                 </div>

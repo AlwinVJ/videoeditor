@@ -3,6 +3,7 @@ from dataclasses import dataclass, field
 from datetime import datetime, timezone
 import logging
 from pathlib import Path
+import re
 import shutil
 from threading import Lock, Semaphore
 from typing import Any, Callable, Dict, Iterable, List, Optional, Set
@@ -47,10 +48,17 @@ class JobRecord:
     output_size_bytes: Optional[int] = None
     output_metadata: Optional[Dict[str, Any]] = None
     effect_applied: Optional[str] = None
+    blur_level: Optional[str] = None
+    blur_strength: Optional[int] = None
     output_prefix_type: str = "processed"
     job_dir_path: Optional[str] = None
     background_image_key: Optional[str] = None
     background_video_id: Optional[str] = None
+    interrupted: bool = False
+    can_retry_from_source: bool = False
+    _last_persisted_progress: int = field(default=-1, repr=False)
+    _last_persisted_status: Optional[str] = field(default=None, repr=False)
+    _last_persisted_stage: Optional[str] = field(default=None, repr=False)
     created_at: str = field(default_factory=lambda: datetime.now(timezone.utc).isoformat())
     updated_at: str = field(default_factory=lambda: datetime.now(timezone.utc).isoformat())
 
@@ -91,6 +99,131 @@ class ProcessingService:
     def settings(self) -> Settings:
         return self._explicit_settings if self._explicit_settings is not None else get_settings()
 
+    @staticmethod
+    def _job_state_key(job_id: str) -> str:
+        safe = re.sub(r"[^a-zA-Z0-9_-]", "", job_id)
+        return f"temporary/state/jobs/{safe}.json"
+
+    @staticmethod
+    def _video_latest_job_key(video_id: str) -> str:
+        safe = re.sub(r"[^a-zA-Z0-9_-]", "", video_id)
+        return f"temporary/state/video_latest_job/{safe}.json"
+
+    def _persist_job_state(self, rec: JobRecord, *, force: bool = False) -> None:
+        status_val = rec.status.value if isinstance(rec.status, JobStatus) else str(rec.status)
+        if not force:
+            same_state = (
+                rec._last_persisted_status == status_val
+                and rec._last_persisted_stage == rec.stage
+            )
+            progress_delta = abs(rec.progress - rec._last_persisted_progress)
+            if same_state and progress_delta < 25:
+                return
+        payload = {
+            "job_id": rec.job_id,
+            "job_type": rec.job_type,
+            "status": status_val,
+            "stage": rec.stage,
+            "progress": rec.progress,
+            "message": rec.message,
+            "video_id": rec.video_id,
+            "output_video_id": rec.output_video_id,
+            "segments": rec.segments,
+            "error": rec.error,
+            "upload_retryable": rec.upload_retryable,
+            "output_object_key": rec.output_object_key,
+            "output_size_bytes": rec.output_size_bytes,
+            "output_metadata": rec.output_metadata,
+            "effect_applied": rec.effect_applied,
+            "blur_level": rec.blur_level,
+            "blur_strength": rec.blur_strength,
+            "output_prefix_type": rec.output_prefix_type,
+            "background_image_key": rec.background_image_key,
+            "background_video_id": rec.background_video_id,
+            "interrupted": rec.interrupted,
+            "can_retry_from_source": rec.can_retry_from_source,
+            "created_at": rec.created_at,
+            "updated_at": rec.updated_at,
+        }
+        try:
+            self.storage.put_json_object(self._job_state_key(rec.job_id), payload)
+            if rec.job_type == "video_effect" and rec.video_id:
+                self.storage.put_json_object(
+                    self._video_latest_job_key(rec.video_id),
+                    {"job_id": rec.job_id, "updated_at": rec.updated_at},
+                )
+            rec._last_persisted_progress = rec.progress
+            rec._last_persisted_status = status_val
+            rec._last_persisted_stage = rec.stage
+        except Exception:
+            pass
+
+    def _hydrate_job_from_storage(self, job_id: str) -> Optional[JobRecord]:
+        data = self.storage.get_json_object(self._job_state_key(job_id))
+        if not data or data.get("job_id") != job_id:
+            return None
+        try:
+            status_enum = JobStatus(str(data.get("status") or "failed"))
+        except ValueError:
+            status_enum = JobStatus.FAILED
+
+        job_type = str(data.get("job_type") or "video_effect")
+        video_id = data.get("video_id")
+        stage = data.get("stage") or "queued"
+        message = str(data.get("message") or "")
+        error = data.get("error")
+        interrupted = bool(data.get("interrupted", False))
+        can_retry = bool(data.get("can_retry_from_source", False))
+
+        # Single-pass FFmpeg pipelines do not support frame-level resume after a worker/server
+        # restart; report the interruption truthfully so the client can safely restart from source.
+        was_in_flight = status_enum in {JobStatus.QUEUED, JobStatus.PROCESSING}
+        if was_in_flight:
+            status_enum = JobStatus.FAILED
+            stage = "interrupted"
+            interrupted = True
+            can_retry = bool(video_id) and job_type in {"video_effect", "transcription"}
+            message = "Processing was interrupted before completion and must restart from the original video."
+            error = (
+                "Server processing stopped before completion. Your uploaded video and settings "
+                "are preserved so you can retry from the beginning."
+            )
+
+        rec = JobRecord(
+            job_id=job_id,
+            job_type=job_type,
+            status=status_enum,
+            stage=stage,
+            progress=int(data.get("progress") or 0),
+            message=message,
+            video_id=video_id,
+            output_video_id=data.get("output_video_id"),
+            segments=data.get("segments"),
+            error=error,
+            upload_retryable=bool(data.get("upload_retryable", False)) and not was_in_flight,
+            output_object_key=data.get("output_object_key"),
+            output_size_bytes=data.get("output_size_bytes"),
+            output_metadata=data.get("output_metadata"),
+            effect_applied=data.get("effect_applied"),
+            blur_level=data.get("blur_level"),
+            blur_strength=data.get("blur_strength"),
+            output_prefix_type=str(data.get("output_prefix_type") or "processed"),
+            background_image_key=data.get("background_image_key"),
+            background_video_id=data.get("background_video_id"),
+            interrupted=interrupted,
+            can_retry_from_source=can_retry,
+            created_at=str(data.get("created_at") or datetime.now(timezone.utc).isoformat()),
+            updated_at=datetime.now(timezone.utc).isoformat()
+            if was_in_flight
+            else str(data.get("updated_at") or datetime.now(timezone.utc).isoformat()),
+        )
+        with self._lock:
+            self._jobs.setdefault(job_id, rec)
+            hydrated = self._jobs[job_id]
+        if was_in_flight:
+            self._persist_job_state(hydrated, force=True)
+        return hydrated
+
     def create_job(
         self,
         job_type: str,
@@ -113,6 +246,7 @@ class ProcessingService:
         )
         with self._lock:
             self._jobs[job_id] = rec
+        self._persist_job_state(rec, force=True)
         logger.info("Processing job created job_id=%s type=%s video_id=%s", job_id, job_type, video_id)
         return rec
 
@@ -136,12 +270,20 @@ class ProcessingService:
         output_metadata: Optional[Dict[str, Any]] = None,
         effect_applied: Optional[str] = None,
         output_prefix_type: Optional[str] = None,
+        interrupted: Optional[bool] = None,
+        can_retry_from_source: Optional[bool] = None,
         job_dir_path: Optional[str] = None,
     ) -> None:
+        persisted_copy: Optional[JobRecord] = None
+        should_force_persist = False
         with self._lock:
             rec = self._jobs.get(job_id)
             if not rec:
                 return
+            if status is not None and status != rec.status:
+                should_force_persist = True
+            if stage is not None and stage != rec.stage:
+                should_force_persist = True
             if status is not None:
                 rec.status = status
             if stage is not None:
@@ -174,16 +316,54 @@ class ProcessingService:
                 rec.effect_applied = effect_applied
             if output_prefix_type is not None:
                 rec.output_prefix_type = output_prefix_type
+            if interrupted is not None:
+                rec.interrupted = interrupted
+            if can_retry_from_source is not None:
+                rec.can_retry_from_source = can_retry_from_source
             if job_dir_path is not None:
                 rec.job_dir_path = job_dir_path
             rec.updated_at = datetime.now(timezone.utc).isoformat()
+            persisted_copy = rec
+        if persisted_copy is not None:
+            self._persist_job_state(persisted_copy, force=should_force_persist)
 
     def get_job(self, job_id: str) -> JobRecord:
         with self._lock:
             rec = self._jobs.get(job_id)
         if not rec:
+            rec = self._hydrate_job_from_storage(job_id)
+        if not rec:
             raise KeyError(f"Processing job '{job_id}' was not found.")
         return rec
+
+    def get_latest_job_for_video(
+        self,
+        video_id: str,
+        job_type: str = "video_effect",
+    ) -> Optional[JobRecord]:
+        with self._lock:
+            candidates = [
+                rec
+                for rec in self._jobs.values()
+                if rec.video_id == video_id and rec.job_type == job_type
+            ]
+        if candidates:
+            active = [c for c in candidates if c.status in {JobStatus.QUEUED, JobStatus.PROCESSING}]
+            if active:
+                active.sort(key=lambda r: r.updated_at, reverse=True)
+                return active[0]
+            candidates.sort(key=lambda r: r.updated_at, reverse=True)
+            return candidates[0]
+
+        latest_ptr = self.storage.get_json_object(self._video_latest_job_key(video_id))
+        if latest_ptr and latest_ptr.get("job_id"):
+            try:
+                rec = self.get_job(str(latest_ptr["job_id"]))
+                if rec.job_type == job_type:
+                    return rec
+            except KeyError:
+                return None
+        return None
 
     def has_active_job_for_videos(self, video_ids: Iterable[str]) -> Optional[JobRecord]:
         target_ids: Set[str] = {vid for vid in video_ids if vid}
@@ -234,6 +414,16 @@ class ProcessingService:
                     dirs_to_clean.append(Path(rec.local_output_path).parent)
         for job_dir in dirs_to_clean:
             self.cleanup_job_dir(job_dir)
+        for rec in matched:
+            try:
+                self.storage.delete_object(self._job_state_key(rec.job_id), purge_all_versions=True)
+            except Exception:
+                pass
+        for vid in {v for v in video_ids if v}:
+            try:
+                self.storage.delete_object(self._video_latest_job_key(vid), purge_all_versions=True)
+            except Exception:
+                pass
         return len(matched)
 
     def _ensure_executor(self) -> ThreadPoolExecutor:
@@ -497,6 +687,7 @@ class ProcessingService:
                 message=default_message,
                 error=str(exc),
                 upload_retryable=False,
+                can_retry_from_source=bool(rec and rec.video_id and rec.job_type == "video_effect"),
                 clear_local_output=True,
             )
             self.cleanup_job_dir(job_dir)
@@ -527,6 +718,38 @@ class ProcessingService:
         )
         self.submit_background_task(self._run_retry_upload_worker, job_id, job_id=job_id)
         return self.get_job(job_id)
+
+    def retry_job_from_source(self, job_id: str) -> JobRecord:
+        """
+        Safely retry a failed or interrupted job by preserving its source video and settings.
+        Returns existing active or completed jobs without creating duplicates.
+        """
+        rec = self.get_job(job_id)
+        if rec.status in {JobStatus.QUEUED, JobStatus.PROCESSING, JobStatus.COMPLETED}:
+            return rec
+        if rec.upload_retryable and rec.local_output_path:
+            out_path = Path(rec.local_output_path)
+            if out_path.exists() and out_path.is_file() and out_path.stat().st_size > 0:
+                return self.retry_upload_job(job_id)
+        if not rec.video_id:
+            raise ValueError("Cannot retry job without an associated uploaded video.")
+
+        try:
+            effect = EffectType(rec.effect_applied or "blur")
+        except ValueError:
+            effect = EffectType.BLUR
+        try:
+            blur_lvl = BlurLevel(rec.blur_level or "medium")
+        except ValueError:
+            blur_lvl = BlurLevel.MEDIUM
+
+        return self.start_video_effect_job(
+            video_id=rec.video_id,
+            effect=effect,
+            blur_level=blur_lvl,
+            blur_strength=rec.blur_strength,
+            background_image_key=rec.background_image_key,
+        )
 
     def _run_retry_upload_worker(self, job_id: str) -> None:
         job_dir: Optional[Path] = None
@@ -644,10 +867,13 @@ class ProcessingService:
                 message="Queued for AI background processing",
                 video_id=source_record.video_id,
                 effect_applied=effect.value,
+                blur_level=blur_level.value,
+                blur_strength=resolved_blur,
                 background_image_key=validated_bg_key,
                 background_video_id=bg_record.video_id if bg_record else None,
             )
             self._jobs[job_id] = job
+        self._persist_job_state(job, force=True)
         logger.info(
             "Processing job created job_id=%s type=video_effect video_id=%s",
             job.job_id,

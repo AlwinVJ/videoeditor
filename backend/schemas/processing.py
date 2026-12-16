@@ -49,5 +49,11 @@ class JobStatusResponse(BaseModel):
     output_video_id: Optional[str] = None
     error: Optional[str] = None
     upload_retryable: bool = False
+    effect: Optional[str] = None
+    blur_level: Optional[str] = None
+    blur_strength: Optional[int] = None
+    background_image_key: Optional[str] = None
+    interrupted: bool = False
+    can_retry_from_source: bool = False
     created_at: str
     updated_at: str

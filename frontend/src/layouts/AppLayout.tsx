@@ -1,5 +1,5 @@
 import { useEffect, useState } from "react";
-import { NavLink, Outlet } from "react-router-dom";
+import { NavLink, Outlet, useNavigate } from "react-router-dom";
 import { useShallow } from "zustand/react/shallow";
 import {
   Clapperboard,
@@ -16,7 +16,7 @@ import { Button } from "@/components/common/Button";
 import { StatusBanner } from "@/components/common/Alert";
 import { ConfirmDialog } from "@/components/common/ConfirmDialog";
 import { ErrorBoundary } from "@/components/common/ErrorBoundary";
-import { useClearVideoWorkspace } from "@/hooks/useWorkflowHandlers";
+import { recoverWorkspaceJobsAndUrls, useClearVideoWorkspace } from "@/hooks/useWorkflowHandlers";
 import {
   diagnoseBackendConnectionError,
   fetchBackendHealth,
@@ -35,9 +35,13 @@ const NAV_ITEMS = [
 ];
 
 export function AppLayout() {
+  const navigate = useNavigate();
   const [clearConfirmOpen, setClearConfirmOpen] = useState(false);
   const { clearVideoWorkspace } = useClearVideoWorkspace();
   const {
+    isOnline,
+    connectionPaused,
+    setNetworkState,
     setBackendHealth,
     setLimitsConfig,
     sourceVideo,
@@ -56,6 +60,9 @@ export function AppLayout() {
     clearWorkspaceNotice,
   } = useAppStore(
     useShallow((s) => ({
+      isOnline: s.isOnline,
+      connectionPaused: s.connectionPaused,
+      setNetworkState: s.setNetworkState,
       setBackendHealth: s.setBackendHealth,
       setLimitsConfig: s.setLimitsConfig,
       sourceVideo: s.sourceVideo,
@@ -100,10 +107,41 @@ export function AppLayout() {
       }
     };
     run();
+    // Auto-resume any persisted in-flight jobs if browser was reloaded mid-processing
+    const initState = useAppStore.getState();
+    if (
+      initState.processingJobId ||
+      initState.brollTranscriptionJobId ||
+      initState.brollComposeJobId ||
+      (initState.sourceVideo && initState.processingStatus === "queued")
+    ) {
+      void recoverWorkspaceJobsAndUrls(() => navigate("/preview"));
+    }
+
+    const handleOffline = () => {
+      const s = useAppStore.getState();
+      const hasActive =
+        s.processingStatus === "queued" ||
+        s.processingStatus === "processing" ||
+        s.brollTranscriptionStatus === "queued" ||
+        s.brollTranscriptionStatus === "processing" ||
+        s.brollComposeStatus === "queued" ||
+        s.brollComposeStatus === "processing";
+      setNetworkState({ isOnline: false, connectionPaused: hasActive });
+    };
+    const handleOnline = () => {
+      setNetworkState({ isOnline: true });
+      void recoverWorkspaceJobsAndUrls(() => navigate("/preview"));
+    };
+
+    window.addEventListener("offline", handleOffline);
+    window.addEventListener("online", handleOnline);
     return () => {
       active = false;
+      window.removeEventListener("offline", handleOffline);
+      window.removeEventListener("online", handleOnline);
     };
-  }, [setBackendHealth, setLimitsConfig]);
+  }, [navigate, setBackendHealth, setLimitsConfig, setNetworkState]);
 
   const isAnyProcessing =
     processingStatus === "processing" ||
@@ -280,6 +318,25 @@ export function AppLayout() {
       <div className="flex min-w-0 flex-1 flex-col">
         <main className="min-w-0 flex-1 px-5 py-6 sm:px-8 lg:px-10 lg:py-8">
           <div className="mx-auto max-w-[1280px] space-y-5">
+            {(!isOnline || connectionPaused) && (
+              <StatusBanner
+                variant={!isOnline ? "error" : "processing"}
+                title={
+                  !isOnline
+                    ? isAnyProcessing
+                      ? "Connection lost — backend processing continues"
+                      : "You are currently offline"
+                    : "Reconnecting to processing job..."
+                }
+                description={
+                  !isOnline
+                    ? isAnyProcessing
+                      ? "Your video stays queued/processing on the server. Status will sync automatically once internet connectivity returns."
+                      : "Waiting for internet connectivity to resume."
+                    : "Connectivity returned. Retrieving the latest processing status from the server."
+                }
+              />
+            )}
             {workspaceNotice && (
               <div className="relative">
                 <StatusBanner variant="success" title={workspaceNotice} />

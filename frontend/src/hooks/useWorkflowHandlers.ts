@@ -2,9 +2,12 @@ import { useCallback, useEffect, useRef } from "react";
 import { useNavigate } from "react-router-dom";
 import { useAppStore } from "@/store/useAppStore";
 import { GENERIC_ERROR_MESSAGE, logDiagnosticError, toUserErrorMessage } from "@/utils/errors";
+import { ApiRequestError, isTransientConnectionError } from "@/services/apiClient";
 import { UploadCancelledError, uploadAssetToB2 } from "@/services/uploadService";
 import {
+  getLatestProcessingJobForVideo,
   getProcessingStatus,
+  retryProcessingFromSource,
   retryProcessingUpload,
   startVideoProcessing,
 } from "@/services/processingService";
@@ -32,6 +35,281 @@ import type { PreviewActionHandlers } from "@/pages/PreviewPage";
 
 function sleep(ms: number) {
   return new Promise((resolve) => setTimeout(resolve, ms));
+}
+
+const activePollKeys = new Set<string>();
+
+async function waitForOnlineOrAbort(shouldContinue: () => boolean): Promise<boolean> {
+  if (!shouldContinue()) return false;
+  if (useAppStore.getState().isOnline) return true;
+  return new Promise<boolean>((resolve) => {
+    if (typeof window === "undefined") {
+      resolve(false);
+      return;
+    }
+    let timer: ReturnType<typeof setInterval> | null = null;
+    const cleanup = () => {
+      window.removeEventListener("online", onOnline);
+      if (timer) clearInterval(timer);
+    };
+    const onOnline = () => {
+      cleanup();
+      resolve(shouldContinue());
+    };
+    window.addEventListener("online", onOnline);
+    timer = setInterval(() => {
+      if (!shouldContinue()) {
+        cleanup();
+        resolve(false);
+      } else if (useAppStore.getState().isOnline) {
+        cleanup();
+        resolve(true);
+      }
+    }, 500);
+  });
+}
+
+async function applyProcessingStatusUpdate(jobId: string, latest: Awaited<ReturnType<typeof getProcessingStatus>>) {
+  const { setProcessingState, setProcessedVideo, setNetworkState } = useAppStore.getState();
+  setNetworkState({ connectionPaused: false });
+
+  const hasError = latest.status === "failed" || Boolean(latest.error);
+  if (hasError && latest.error) {
+    logDiagnosticError("processingJob", latest.error, { jobId });
+  }
+
+  const interrupted = Boolean(latest.interrupted);
+  const failureMessage = interrupted
+    ? "Processing was interrupted before completion. Processing must restart from the original uploaded video."
+    : GENERIC_ERROR_MESSAGE;
+
+  setProcessingState({
+    processingJobId: latest.job_id,
+    processingStatus: latest.status,
+    processingStage: latest.stage ?? null,
+    processingProgress: latest.progress,
+    processingMessage: hasError ? failureMessage : latest.message,
+    processingError: hasError ? failureMessage : null,
+    processingUploadRetryable: Boolean(latest.upload_retryable),
+    processingInterrupted: interrupted,
+    processingCanRetryFromSource: Boolean(latest.can_retry_from_source),
+  });
+
+  if (latest.status === "completed" && latest.output_video_id) {
+    const detail = await getVideoDetail(latest.output_video_id);
+    setProcessedVideo({
+      videoId: detail.video_id,
+      objectKey: detail.filename,
+      filename: detail.filename,
+      downloadFilename: detail.download_filename,
+      sizeBytes: detail.size_bytes,
+      contentType: detail.content_type,
+      previewUrl: detail.preview_url,
+      metadata: detail.metadata,
+      isProcessed: true,
+      sourceVideoId: detail.source_video_id,
+      effectApplied: detail.effect_applied,
+    });
+  }
+}
+
+export async function runResilientProcessingPoll(jobId: string, immediateFirstCheck = false): Promise<void> {
+  const key = `video:${jobId}`;
+  if (activePollKeys.has(key)) return;
+  activePollKeys.add(key);
+
+  const shouldContinue = () => useAppStore.getState().processingJobId === jobId;
+  let retryDelayMs = 1200;
+
+  try {
+    let first = immediateFirstCheck;
+    while (shouldContinue()) {
+      if (!first) {
+        await sleep(retryDelayMs);
+      }
+      first = false;
+      if (!shouldContinue()) break;
+
+      const onlineReady = await waitForOnlineOrAbort(shouldContinue);
+      if (!onlineReady || !shouldContinue()) break;
+
+      try {
+        const latest = await getProcessingStatus(jobId);
+        retryDelayMs = 1200;
+        if (!shouldContinue()) break;
+        await applyProcessingStatusUpdate(jobId, latest);
+        if (latest.status === "completed" || latest.status === "failed") {
+          break;
+        }
+      } catch (err) {
+        if (!shouldContinue()) break;
+        if (isTransientConnectionError(err)) {
+          useAppStore.getState().setNetworkState({ connectionPaused: true });
+          retryDelayMs = Math.min(5000, retryDelayMs === 1200 ? 2500 : retryDelayMs + 1000);
+          continue;
+        }
+        const status = err instanceof ApiRequestError ? err.status : undefined;
+        const isNotFound = status === 404;
+        const hasSource = Boolean(useAppStore.getState().sourceVideo);
+        useAppStore.getState().setNetworkState({ connectionPaused: false });
+        useAppStore.getState().setProcessingState({
+          processingStatus: "failed",
+          processingStage: isNotFound ? "interrupted" : "failed",
+          processingInterrupted: isNotFound,
+          processingCanRetryFromSource: isNotFound && hasSource,
+          processingMessage: isNotFound
+            ? "Processing session interrupted on server. Retry from your uploaded video."
+            : GENERIC_ERROR_MESSAGE,
+          processingError: isNotFound
+            ? "Processing session was interrupted and must restart from the original uploaded video."
+            : toUserErrorMessage(err, "pollProcessingJob"),
+          processingUploadRetryable: false,
+        });
+        break;
+      }
+    }
+  } finally {
+    activePollKeys.delete(key);
+  }
+}
+
+export async function runResilientBrollPoll(
+  jobId: string,
+  mode: "transcription" | "compose",
+  onCompletedNavigate?: () => void,
+  immediateFirstCheck = false
+): Promise<void> {
+  const key = `${mode}:${jobId}`;
+  if (activePollKeys.has(key)) return;
+  activePollKeys.add(key);
+
+  const shouldContinue = () =>
+    mode === "transcription"
+      ? useAppStore.getState().brollTranscriptionJobId === jobId
+      : useAppStore.getState().brollComposeJobId === jobId;
+
+  let retryDelayMs = 1200;
+  try {
+    let first = immediateFirstCheck;
+    while (shouldContinue()) {
+      if (!first) {
+        await sleep(retryDelayMs);
+      }
+      first = false;
+      if (!shouldContinue()) break;
+
+      const onlineReady = await waitForOnlineOrAbort(shouldContinue);
+      if (!onlineReady || !shouldContinue()) break;
+
+      try {
+        const latest = await getBrollJobStatus(jobId);
+        retryDelayMs = 1200;
+        if (!shouldContinue()) break;
+        useAppStore.getState().setNetworkState({ connectionPaused: false });
+
+        const hasError = latest.status === "failed" || Boolean(latest.error);
+        if (hasError && latest.error) {
+          logDiagnosticError(mode === "transcription" ? "brollTranscriptionJob" : "brollComposeJob", latest.error, { jobId });
+        }
+
+        if (mode === "transcription") {
+          useAppStore.getState().setBrollTranscriptionState({
+            brollTranscriptionStatus: latest.status,
+            brollTranscriptionProgress: latest.progress,
+            brollTranscriptionMessage: hasError ? GENERIC_ERROR_MESSAGE : latest.message,
+            brollTranscriptionError: hasError ? GENERIC_ERROR_MESSAGE : null,
+            transcript: latest.segments ?? useAppStore.getState().transcript,
+          });
+          if (latest.status === "completed" || latest.status === "failed") {
+            break;
+          }
+        } else {
+          useAppStore.getState().setBrollComposeState({
+            brollComposeStatus: latest.status,
+            brollComposeStage: latest.stage ?? null,
+            brollComposeProgress: latest.progress,
+            brollComposeMessage: hasError ? GENERIC_ERROR_MESSAGE : latest.message,
+            brollComposeError: hasError ? GENERIC_ERROR_MESSAGE : null,
+            brollComposeUploadRetryable: Boolean(latest.upload_retryable),
+          });
+          if (latest.status === "completed" && latest.output_video_id) {
+            const detail = await getVideoDetail(latest.output_video_id);
+            useAppStore.getState().setBrollOutputVideo({
+              videoId: detail.video_id,
+              objectKey: detail.filename,
+              filename: detail.filename,
+              downloadFilename: detail.download_filename,
+              sizeBytes: detail.size_bytes,
+              contentType: detail.content_type,
+              previewUrl: detail.preview_url,
+              metadata: detail.metadata,
+              isProcessed: true,
+              sourceVideoId: detail.source_video_id,
+              effectApplied: detail.effect_applied,
+            });
+            onCompletedNavigate?.();
+            break;
+          }
+          if (latest.status === "failed") {
+            break;
+          }
+        }
+      } catch (err) {
+        if (!shouldContinue()) break;
+        if (isTransientConnectionError(err)) {
+          useAppStore.getState().setNetworkState({ connectionPaused: true });
+          retryDelayMs = Math.min(5000, retryDelayMs === 1200 ? 2500 : retryDelayMs + 1000);
+          continue;
+        }
+        useAppStore.getState().setNetworkState({ connectionPaused: false });
+        if (mode === "transcription") {
+          useAppStore.getState().setBrollTranscriptionState({
+            brollTranscriptionStatus: "failed",
+            brollTranscriptionError: toUserErrorMessage(err, "transcription"),
+          });
+        } else {
+          useAppStore.getState().setBrollComposeState({
+            brollComposeStatus: "failed",
+            brollComposeStage: "failed",
+            brollComposeError: toUserErrorMessage(err, "composeBroll"),
+          });
+        }
+        break;
+      }
+    }
+  } finally {
+    activePollKeys.delete(key);
+  }
+}
+
+export async function recoverWorkspaceJobsAndUrls(onBrollComplete?: () => void): Promise<void> {
+  const state = useAppStore.getState();
+  if (!state.isOnline || state.videoDeleting) return;
+
+  // Recover active or orphaned video processing job
+  if (state.processingJobId && (state.processingStatus === "queued" || state.processingStatus === "processing" || state.connectionPaused)) {
+    void runResilientProcessingPoll(state.processingJobId, true);
+  } else if (state.sourceVideo && state.processingStatus === "queued" && !state.processingJobId) {
+    try {
+      const latest = await getLatestProcessingJobForVideo(state.sourceVideo.videoId);
+      if (latest) {
+        await applyProcessingStatusUpdate(latest.job_id, latest);
+        if (latest.status === "queued" || latest.status === "processing") {
+          void runResilientProcessingPoll(latest.job_id, false);
+        }
+      }
+    } catch {
+      // Non-fatal recovery probe
+    }
+  }
+
+  // Recover active transcription or B-roll composition jobs
+  if (state.brollTranscriptionJobId && (state.brollTranscriptionStatus === "queued" || state.brollTranscriptionStatus === "processing")) {
+    void runResilientBrollPoll(state.brollTranscriptionJobId, "transcription", undefined, true);
+  }
+  if (state.brollComposeJobId && (state.brollComposeStatus === "queued" || state.brollComposeStatus === "processing")) {
+    void runResilientBrollPoll(state.brollComposeJobId, "compose", onBrollComplete, true);
+  }
 }
 
 export function useEditorWorkflow(): EditorActionHandlers {
@@ -111,48 +389,7 @@ export function useEditorWorkflow(): EditorActionHandlers {
   }, []);
 
   const pollProcessingJob = useCallback(async (jobId: string) => {
-    const setProcessing = useAppStore.getState().setProcessingState;
-    while (mountedRef.current) {
-      await sleep(1200);
-      if (!mountedRef.current || useAppStore.getState().processingJobId !== jobId) break;
-      const latest = await getProcessingStatus(jobId);
-      if (!mountedRef.current || useAppStore.getState().processingJobId !== jobId) break;
-
-      const hasError = latest.status === "failed" || Boolean(latest.error);
-      if (hasError && latest.error) {
-        logDiagnosticError("processingJob", latest.error, { jobId });
-      }
-
-      setProcessing({
-        processingStatus: latest.status,
-        processingStage: latest.stage ?? null,
-        processingProgress: latest.progress,
-        processingMessage: hasError ? GENERIC_ERROR_MESSAGE : latest.message,
-        processingError: hasError ? GENERIC_ERROR_MESSAGE : null,
-        processingUploadRetryable: Boolean(latest.upload_retryable),
-      });
-
-      if (latest.status === "completed" && latest.output_video_id) {
-        const detail = await getVideoDetail(latest.output_video_id);
-        useAppStore.getState().setProcessedVideo({
-          videoId: detail.video_id,
-          objectKey: detail.filename,
-          filename: detail.filename,
-          downloadFilename: detail.download_filename,
-          sizeBytes: detail.size_bytes,
-          contentType: detail.content_type,
-          previewUrl: detail.preview_url,
-          metadata: detail.metadata,
-          isProcessed: true,
-          sourceVideoId: detail.source_video_id,
-          effectApplied: detail.effect_applied,
-        });
-        break;
-      }
-      if (latest.status === "failed") {
-        break;
-      }
-    }
+    await runResilientProcessingPoll(jobId, false);
   }, []);
 
   const onProcessVideo = useCallback(async () => {
@@ -162,18 +399,21 @@ export function useEditorWorkflow(): EditorActionHandlers {
       blurLevel,
       backgroundImage,
       uploadProgress,
+      processingJobId,
       processingStatus,
       videoDeleting,
     } = useAppStore.getState();
 
-    if (
-      !sourceVideo ||
-      uploadProgress !== null ||
-      videoDeleting ||
-      processingStatus === "queued" ||
-      processingStatus === "processing" ||
-      processingStatus === "completed"
-    ) {
+    if (!sourceVideo || uploadProgress !== null || videoDeleting) {
+      return;
+    }
+    if (processingStatus === "queued" || processingStatus === "processing") {
+      if (processingJobId) {
+        await pollProcessingJob(processingJobId);
+      }
+      return;
+    }
+    if (processingStatus === "completed") {
       return;
     }
 
@@ -185,6 +425,8 @@ export function useEditorWorkflow(): EditorActionHandlers {
       processingMessage: "Starting processing job...",
       processingError: null,
       processingUploadRetryable: false,
+      processingInterrupted: false,
+      processingCanRetryFromSource: false,
       settingsChangedSinceProcess: false,
     });
 
@@ -208,15 +450,90 @@ export function useEditorWorkflow(): EditorActionHandlers {
 
       await pollProcessingJob(job.job_id);
     } catch (err) {
-      if (mountedRef.current) {
-        setProcessing({
-          processingStatus: "failed",
-          processingStage: "failed",
-          processingMessage: GENERIC_ERROR_MESSAGE,
-          processingError: toUserErrorMessage(err, "processVideo"),
-          processingUploadRetryable: false,
-        });
+      if (err instanceof ApiRequestError && err.status === 409) {
+        try {
+          const existing = await getLatestProcessingJobForVideo(sourceVideo.videoId);
+          if (existing) {
+            await applyProcessingStatusUpdate(existing.job_id, existing);
+            if (existing.status === "queued" || existing.status === "processing") {
+              await pollProcessingJob(existing.job_id);
+            }
+            return;
+          }
+        } catch {
+          // Fall through to standard error state
+        }
       }
+      const latestState = useAppStore.getState();
+      if (isTransientConnectionError(err) && latestState.sourceVideo?.videoId === sourceVideo.videoId) {
+        useAppStore.getState().setNetworkState({ connectionPaused: true });
+        return;
+      }
+      setProcessing({
+        processingStatus: "failed",
+        processingStage: "failed",
+        processingMessage: GENERIC_ERROR_MESSAGE,
+        processingError: toUserErrorMessage(err, "processVideo"),
+        processingUploadRetryable: false,
+      });
+    }
+  }, [pollProcessingJob]);
+
+  const onRetryProcessingFromSource = useCallback(async () => {
+    const {
+      processingJobId,
+      sourceVideo,
+      effect,
+      blurLevel,
+      backgroundImage,
+      processingStatus,
+      videoDeleting,
+      setProcessingState,
+    } = useAppStore.getState();
+
+    if (!sourceVideo || videoDeleting) return;
+    if (processingStatus === "queued" || processingStatus === "processing") return;
+
+    setProcessingState({
+      processingStatus: "queued",
+      processingStage: "queued",
+      processingProgress: 0,
+      processingMessage: "Restarting processing from the original uploaded video...",
+      processingError: null,
+      processingUploadRetryable: false,
+      processingInterrupted: false,
+      processingCanRetryFromSource: false,
+    });
+
+    try {
+      const job = processingJobId
+        ? await retryProcessingFromSource(processingJobId)
+        : await startVideoProcessing({
+            video_id: sourceVideo.videoId,
+            effect,
+            blur_level: blurLevel,
+            background_image_key:
+              effect === "replace" ? backgroundImage?.objectKey ?? null : null,
+          });
+
+      setProcessingState({
+        processingJobId: job.job_id,
+        processingStatus: job.status,
+        processingStage: job.stage ?? "queued",
+        processingProgress: job.progress,
+        processingMessage: job.message,
+        processingUploadRetryable: Boolean(job.upload_retryable),
+      });
+
+      await pollProcessingJob(job.job_id);
+    } catch (err) {
+      setProcessingState({
+        processingStatus: "failed",
+        processingStage: "failed",
+        processingMessage: GENERIC_ERROR_MESSAGE,
+        processingError: toUserErrorMessage(err, "retryProcessingFromSource"),
+        processingCanRetryFromSource: true,
+      });
     }
   }, [pollProcessingJob]);
 
@@ -298,6 +615,7 @@ export function useEditorWorkflow(): EditorActionHandlers {
     onCancelVideoUpload,
     onUploadBgImage,
     onProcessVideo,
+    onRetryProcessingFromSource,
     onRetryProcessUpload,
     onDownloadProcessed,
     onRefreshVideoUrls,
@@ -412,29 +730,7 @@ export function useBrollWorkflow(): BrollActionHandlers {
         brollTranscriptionMessage: job.message,
       });
 
-      while (mountedRef.current) {
-        await sleep(1200);
-        if (!mountedRef.current || useAppStore.getState().brollTranscriptionJobId !== job.job_id) break;
-        const latest = await getBrollJobStatus(job.job_id);
-        if (!mountedRef.current || useAppStore.getState().brollTranscriptionJobId !== job.job_id) break;
-
-        const hasError = latest.status === "failed" || Boolean(latest.error);
-        if (hasError && latest.error) {
-          logDiagnosticError("brollTranscriptionJob", latest.error, { jobId: job.job_id });
-        }
-
-        setTr({
-          brollTranscriptionStatus: latest.status,
-          brollTranscriptionProgress: latest.progress,
-          brollTranscriptionMessage: hasError ? GENERIC_ERROR_MESSAGE : latest.message,
-          brollTranscriptionError: hasError ? GENERIC_ERROR_MESSAGE : null,
-          transcript: latest.segments ?? useAppStore.getState().transcript,
-        });
-
-        if (latest.status === "completed" || latest.status === "failed") {
-          break;
-        }
-      }
+      await runResilientBrollPoll(job.job_id, "transcription", undefined, false);
     } catch (err) {
       if (mountedRef.current) {
         setTr({
@@ -565,49 +861,7 @@ export function useBrollWorkflow(): BrollActionHandlers {
 
   const pollBrollComposeJob = useCallback(
     async (jobId: string) => {
-      const { setBrollComposeState, setBrollOutputVideo } = useAppStore.getState();
-      while (mountedRef.current) {
-        await sleep(1200);
-        if (!mountedRef.current || useAppStore.getState().brollComposeJobId !== jobId) break;
-        const latest = await getBrollJobStatus(jobId);
-        if (!mountedRef.current || useAppStore.getState().brollComposeJobId !== jobId) break;
-
-        const hasError = latest.status === "failed" || Boolean(latest.error);
-        if (hasError && latest.error) {
-          logDiagnosticError("brollComposeJob", latest.error, { jobId });
-        }
-
-        setBrollComposeState({
-          brollComposeStatus: latest.status,
-          brollComposeStage: latest.stage ?? null,
-          brollComposeProgress: latest.progress,
-          brollComposeMessage: hasError ? GENERIC_ERROR_MESSAGE : latest.message,
-          brollComposeError: hasError ? GENERIC_ERROR_MESSAGE : null,
-          brollComposeUploadRetryable: Boolean(latest.upload_retryable),
-        });
-
-        if (latest.status === "completed" && latest.output_video_id) {
-          const detail = await getVideoDetail(latest.output_video_id);
-          setBrollOutputVideo({
-            videoId: detail.video_id,
-            objectKey: detail.filename,
-            filename: detail.filename,
-            downloadFilename: detail.download_filename,
-            sizeBytes: detail.size_bytes,
-            contentType: detail.content_type,
-            previewUrl: detail.preview_url,
-            metadata: detail.metadata,
-            isProcessed: true,
-            sourceVideoId: detail.source_video_id,
-            effectApplied: detail.effect_applied,
-          });
-          navigate("/preview");
-          break;
-        }
-        if (latest.status === "failed") {
-          break;
-        }
-      }
+      await runResilientBrollPoll(jobId, "compose", () => navigate("/preview"), false);
     },
     [navigate]
   );
