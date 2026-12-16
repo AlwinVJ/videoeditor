@@ -632,18 +632,22 @@ class VideoService:
         }
 
     def get_download_url(self, video_id: str) -> Dict[str, object]:
-        rec = self.get_record(video_id)
+        target = self.resolve_stream_target(video_id)
+        rec = target["record"]
+        content_type = str(target["content_type"] or "video/mp4")
         url = self.storage.generate_presigned_download_url(
             rec.object_key,
             download_filename=rec.download_filename,
-            content_type=rec.content_type or "video/mp4",
+            content_type=content_type,
             as_attachment=True,
         )
         return {
             "video_id": rec.video_id,
             "download_url": url,
+            "download_path": f"/api/videos/{rec.video_id}/download/file",
             "filename": rec.download_filename,
-            "content_type": rec.content_type or "video/mp4",
+            "content_type": content_type,
+            "size_bytes": target["size_bytes"],
             "expires_in_seconds": self.settings.PRESIGNED_URL_EXPIRY_SECONDS,
         }
 

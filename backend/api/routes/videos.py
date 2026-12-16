@@ -163,10 +163,32 @@ def get_video_download_url(
     try:
         res = video_service.get_download_url(video_id)
         return DownloadUrlResponse(**res)
-    except KeyError as exc:
+    except (KeyError, StorageNotFoundError) as exc:
         raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail=str(exc)) from exc
-    except StorageConfigurationError as exc:
+    except StoragePermissionError as exc:
+        raise HTTPException(status_code=status.HTTP_403_FORBIDDEN, detail=str(exc)) from exc
+    except (StorageConfigurationError, StorageUnavailableError) as exc:
         raise HTTPException(status_code=status.HTTP_503_SERVICE_UNAVAILABLE, detail=str(exc)) from exc
+
+
+@router.api_route(
+    "/{video_id}/download/file",
+    methods=["GET", "HEAD"],
+    summary="Download stored video as a streaming attachment with HTTP Range resume support",
+)
+def download_video_file(
+    video_id: str,
+    request: Request,
+    range_header: Optional[str] = Header(default=None, alias="Range"),
+    video_service: VideoService = Depends(get_video_service),
+) -> Response:
+    return _stream_stored_video(
+        video_id=video_id,
+        request_method=request.method,
+        range_header=range_header,
+        as_attachment=True,
+        video_service=video_service,
+    )
 
 
 @router.delete(

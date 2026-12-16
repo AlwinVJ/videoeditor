@@ -13,10 +13,10 @@ import {
 } from "@/services/processingService";
 import {
   deleteStoredVideo,
+  downloadVideoAsset,
   getVideoDetail,
   getVideoDownloadUrl,
   resetCloudWorkspace,
-  triggerFileDownload,
 } from "@/services/videoService";
 import {
   calculatePlacements,
@@ -588,7 +588,7 @@ export function useEditorWorkflow(): EditorActionHandlers {
     const { processedVideo } = useAppStore.getState();
     if (!processedVideo) return;
     const dl = await getVideoDownloadUrl(processedVideo.videoId);
-    triggerFileDownload(dl.download_url, dl.filename);
+    await downloadVideoAsset(dl);
   }, []);
 
   const onRefreshVideoUrls = useCallback(async () => {
@@ -1099,7 +1099,7 @@ export function useBrollWorkflow(): BrollActionHandlers {
 export function usePreviewWorkflow(): PreviewActionHandlers {
   const onDownloadVideo = useCallback(async (videoId: string) => {
     const dl = await getVideoDownloadUrl(videoId);
-    triggerFileDownload(dl.download_url, dl.filename);
+    await downloadVideoAsset(dl);
   }, []);
 
   const onRefreshPreviewUrls = useCallback(async () => {

@@ -1,4 +1,10 @@
-import { apiClient, extractApiErrorMessage, getApiBaseUrl, toApiRequestError } from "@/services/apiClient";
+import {
+  apiClient,
+  extractApiErrorMessage,
+  getApiBaseUrl,
+  isApiBaseConfigured,
+  toApiRequestError,
+} from "@/services/apiClient";
 import type {
   DeleteVideoResponse,
   DownloadUrlResponse,
@@ -10,6 +16,11 @@ export function getVideoStreamUrl(videoId: string, cacheBust = false): string {
   const base = getApiBaseUrl();
   const path = `${base}/api/videos/${encodeURIComponent(videoId)}/stream`;
   return cacheBust ? `${path}?t=${Date.now()}` : path;
+}
+
+export function getVideoDownloadFileUrl(videoId: string): string {
+  const base = getApiBaseUrl();
+  return `${base}/api/videos/${encodeURIComponent(videoId)}/download/file`;
 }
 
 export function classifyMediaError(code?: number | null): {
@@ -105,4 +116,46 @@ export function triggerFileDownload(url: string, filename: string): void {
   document.body.appendChild(link);
   link.click();
   document.body.removeChild(link);
+}
+
+async function isDownloadEndpointReachable(url: string): Promise<boolean> {
+  if (typeof fetch !== "function") return true;
+  const ctrl = typeof AbortController !== "undefined" ? new AbortController() : null;
+  const timer = ctrl ? setTimeout(() => ctrl.abort(), 5000) : null;
+  try {
+    const res = await fetch(url, { method: "HEAD", signal: ctrl?.signal });
+    return res.ok;
+  } catch {
+    return false;
+  } finally {
+    if (timer) clearTimeout(timer);
+  }
+}
+
+/**
+ * Resolve a reliable download URL for a stored video without buffering large
+ * files into JS memory: uses direct B2 signed attachment URL when reachable, or
+ * falls back cleanly to the backend Range-capable /download/file attachment stream.
+ */
+export async function downloadVideoAsset(dl: DownloadUrlResponse): Promise<void> {
+  if (!dl?.download_url) {
+    throw new Error("Download link is missing for the requested video.");
+  }
+
+  let targetUrl = dl.download_url;
+  if (dl.download_path && isApiBaseConfigured() && typeof fetch === "function") {
+    const primaryOk = await isDownloadEndpointReachable(dl.download_url);
+    if (!primaryOk) {
+      const fallbackUrl = getVideoDownloadFileUrl(dl.video_id);
+      const fallbackOk = await isDownloadEndpointReachable(fallbackUrl);
+      if (!fallbackOk) {
+        throw new Error(
+          "Processed video file is currently unavailable for download. Please refresh the link or try again."
+        );
+      }
+      targetUrl = fallbackUrl;
+    }
+  }
+
+  triggerFileDownload(targetUrl, dl.filename);
 }
