@@ -15,6 +15,8 @@ def test_health_ping_endpoint_fast_liveness(test_context):
     body = resp.json()
     assert body["status"] == "ok"
     assert body["service"] == "AIdeo API"
+    assert body["release_version"] == "2.0.0"
+    assert "git_commit" in body
 
 
 def test_health_endpoint(test_context):
