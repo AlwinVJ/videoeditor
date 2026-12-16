@@ -174,6 +174,10 @@ export interface VideoDetailResponse {
   effect_applied: string | null;
   metadata: VideoMetadata | null;
   preview_url: string | null;
+  stream_path?: string | null;
+  download_path?: string | null;
+  preview_available?: boolean;
+  download_available?: boolean;
   expires_in_seconds: number;
   created_at: string;
 }
@@ -181,8 +185,10 @@ export interface VideoDetailResponse {
 export interface DownloadUrlResponse {
   video_id: string;
   download_url: string;
+  download_path?: string | null;
   filename: string;
   content_type: string;
+  size_bytes?: number | null;
   expires_in_seconds: number;
 }
 

@@ -281,6 +281,7 @@ export function EditorPage({ handlers }: { handlers?: EditorActionHandlers }) {
             <div className="space-y-4">
               <VideoPlayer
                 src={activeStageVideo?.previewUrl ?? null}
+                videoId={activeStageVideo?.videoId ?? null}
                 badgeLabel={
                   processedVideo && previewMode === "processed_only" ? "PROCESSED" : "ORIGINAL"
                 }

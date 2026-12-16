@@ -57,13 +57,27 @@ def create_app() -> FastAPI:
         lifespan=lifespan,
     )
 
-    # Configure strict CORS origins from FRONTEND_ORIGIN
+    # Configure strict CORS origins from FRONTEND_ORIGIN (including Range/HEAD for media streaming)
     app.add_middleware(
         CORSMiddleware,
         allow_origins=settings.cors_origins,
         allow_credentials=True,
-        allow_methods=["GET", "POST", "PUT", "DELETE", "OPTIONS"],
-        allow_headers=["Authorization", "Content-Type", "X-Requested-With"],
+        allow_methods=["GET", "HEAD", "POST", "PUT", "DELETE", "OPTIONS"],
+        allow_headers=[
+            "Authorization",
+            "Content-Type",
+            "X-Requested-With",
+            "Range",
+            "If-Range",
+        ],
+        expose_headers=[
+            "Accept-Ranges",
+            "Content-Range",
+            "Content-Length",
+            "Content-Disposition",
+            "Content-Type",
+            "ETag",
+        ],
     )
 
     @app.exception_handler(HTTPException)

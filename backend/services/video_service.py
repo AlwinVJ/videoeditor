@@ -5,7 +5,7 @@ import math
 from pathlib import Path
 import re
 from threading import Lock
-from typing import Any, Dict, List, Optional, Set
+from typing import Any, Dict, List, Optional, Set, Tuple
 
 logger = logging.getLogger("aideo.video")
 
@@ -22,6 +22,8 @@ from services.storage_service import (
     B2StorageService,
     StorageNotFoundError,
     StoragePermissionError,
+    StorageRangeError,
+    StorageUnavailableError,
     StorageValidationError,
 )
 
@@ -528,11 +530,83 @@ class VideoService:
         self.save_record(record)
         return record
 
-    def get_video_details(self, video_id: str) -> Dict[str, object]:
+    @staticmethod
+    def parse_http_range_header(range_header: Optional[str], total_size: int) -> Optional[Tuple[int, int]]:
+        """
+        Parse an HTTP Range header ('bytes=start-end', 'bytes=start-', or 'bytes=-suffix').
+        Returns inclusive (start, end) byte bounds, None if no Range header was sent,
+        or raises StorageRangeError for malformed or unsatisfiable ranges.
+        """
+        if not range_header or not range_header.strip():
+            return None
+        if total_size <= 0:
+            raise StorageRangeError("Cannot satisfy a byte range request for an empty object.")
+
+        raw = range_header.strip()
+        if not raw.lower().startswith("bytes="):
+            raise StorageRangeError("Unsupported Range unit; only 'bytes' is supported.")
+        spec = raw[6:].strip()
+        if "," in spec or "-" not in spec:
+            raise StorageRangeError("Multiple or malformed byte ranges are not supported.")
+
+        start_str, end_str = spec.split("-", 1)
+        start_str = start_str.strip()
+        end_str = end_str.strip()
+
+        if not start_str and not end_str:
+            raise StorageRangeError("Empty byte range specification.")
+
+        try:
+            if not start_str:
+                suffix_len = int(end_str)
+                if suffix_len <= 0:
+                    raise StorageRangeError("Suffix byte length must be positive.")
+                start = max(0, total_size - suffix_len)
+                end = total_size - 1
+                return start, end
+
+            start = int(start_str)
+            if start < 0 or start >= total_size:
+                raise StorageRangeError(
+                    f"Requested start byte {start} is out of bounds (size={total_size})."
+                )
+            if not end_str:
+                return start, total_size - 1
+
+            end = int(end_str)
+            if end < start:
+                raise StorageRangeError("Range end byte cannot precede start byte.")
+            return start, min(end, total_size - 1)
+        except ValueError as exc:
+            if isinstance(exc, StorageRangeError):
+                raise
+            raise StorageRangeError("Invalid numeric byte range.") from exc
+
+    def resolve_stream_target(self, video_id: str) -> Dict[str, Any]:
+        """Verify stored record and B2 object availability before streaming or downloading."""
         rec = self.get_record(video_id)
+        head_meta = self.storage.head_object(rec.object_key)
+        total_size = int(head_meta.get("content_length", 0) or rec.size_bytes or 0)
+        if total_size <= 0:
+            raise StorageNotFoundError(
+                f"Stored video '{video_id}' is empty or missing in cloud storage."
+            )
+        if rec.size_bytes != total_size:
+            rec.size_bytes = total_size
+        content_type = str(head_meta.get("content_type") or rec.content_type or "video/mp4")
+        return {
+            "record": rec,
+            "size_bytes": total_size,
+            "content_type": content_type,
+            "etag": str(head_meta.get("etag") or ""),
+        }
+
+    def get_video_details(self, video_id: str) -> Dict[str, object]:
+        target = self.resolve_stream_target(video_id)
+        rec = target["record"]
         preview_url = self.storage.generate_presigned_download_url(
             rec.object_key,
-            content_type=rec.content_type or "video/mp4",
+            content_type=target["content_type"],
             as_attachment=False,
         )
         meta_schema = VideoMetadataSummary(**rec.metadata) if rec.metadata else None
@@ -541,14 +615,18 @@ class VideoService:
             "video_id": rec.video_id,
             "filename": rec.filename,
             "download_filename": rec.download_filename,
-            "content_type": rec.content_type,
-            "size_bytes": rec.size_bytes,
+            "content_type": target["content_type"],
+            "size_bytes": target["size_bytes"],
             "storage_prefix": prefix,
             "is_processed": rec.is_processed,
             "source_video_id": rec.source_video_id,
             "effect_applied": rec.effect_applied,
             "metadata": meta_schema,
             "preview_url": preview_url,
+            "stream_path": f"/api/videos/{rec.video_id}/stream",
+            "download_path": f"/api/videos/{rec.video_id}/download/file",
+            "preview_available": True,
+            "download_available": True,
             "expires_in_seconds": self.settings.PRESIGNED_URL_EXPIRY_SECONDS,
             "created_at": rec.created_at,
         }

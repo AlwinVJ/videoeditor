@@ -1,10 +1,55 @@
-import { apiClient, extractApiErrorMessage, toApiRequestError } from "@/services/apiClient";
+import { apiClient, extractApiErrorMessage, getApiBaseUrl, toApiRequestError } from "@/services/apiClient";
 import type {
   DeleteVideoResponse,
   DownloadUrlResponse,
   VideoDetailResponse,
   WorkspaceResetResponse,
 } from "@/types/api";
+
+export function getVideoStreamUrl(videoId: string, cacheBust = false): string {
+  const base = getApiBaseUrl();
+  const path = `${base}/api/videos/${encodeURIComponent(videoId)}/stream`;
+  return cacheBust ? `${path}?t=${Date.now()}` : path;
+}
+
+export function classifyMediaError(code?: number | null): {
+  code: number | null;
+  kind: "aborted" | "network" | "decode" | "unsupported" | "unknown";
+  userMessage: string;
+} {
+  switch (code) {
+    case 1:
+      return {
+        code: 1,
+        kind: "aborted",
+        userMessage: "Video loading was interrupted. Try refreshing the stream link.",
+      };
+    case 2:
+      return {
+        code: 2,
+        kind: "network",
+        userMessage: "Network interruption prevented video streaming. Try refreshing the stream link.",
+      };
+    case 3:
+      return {
+        code: 3,
+        kind: "decode",
+        userMessage: "Video stream could not be decoded cleanly. Try refreshing the video link or downloading.",
+      };
+    case 4:
+      return {
+        code: 4,
+        kind: "unsupported",
+        userMessage: "Video preview is currently unavailable. Try refreshing the video link.",
+      };
+    default:
+      return {
+        code: code ?? null,
+        kind: "unknown",
+        userMessage: "Video preview is currently unavailable. Try refreshing the video link.",
+      };
+  }
+}
 
 export async function getVideoDetail(videoId: string): Promise<VideoDetailResponse> {
   try {
