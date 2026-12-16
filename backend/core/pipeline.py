@@ -573,14 +573,9 @@ def compose_broll_video(
     meta = get_video_metadata(orig_path)
     orig_w = int(meta.get("width") or 1280)
     orig_h = int(meta.get("height") or 720)
-    orig_fps = float(meta.get("fps") or 24.0)
+    safe_fps = max(5.0, min(60.0, float(meta.get("fps") or 24.0)))
     orig_dur = float(meta.get("duration") or 0.0)
-
-    # Ensure dimensions are even for standard H.264 encoding
-    target_w = orig_w if orig_w % 2 == 0 else orig_w - 1
-    target_h = orig_h if orig_h % 2 == 0 else orig_h - 1
-    target_w = max(2, target_w)
-    target_h = max(2, target_h)
+    target_w, target_h = compute_target_resolution(orig_w, orig_h, max_dimension=1920)
 
     # Validate and acquire each B-roll clip file (isolating single bad stock assets when fallbacks exist)
     prepared_placements = []
@@ -676,24 +671,29 @@ def compose_broll_video(
     ]
 
     for p in prepared_placements:
+        clip_dur = max(0.2, float(p["end"]) - float(p["start"]))
         if p.get("media_type") == "image":
-            cmd.extend(["-loop", "1", "-t", f"{max(orig_dur, 60.0):.2f}", "-i", str(p["file"])])
+            cmd.extend(["-loop", "1", "-t", f"{clip_dur:.2f}", "-i", str(p["file"])])
         else:
-            cmd.extend(["-stream_loop", "-1", "-i", str(p["file"])])
+            cmd.extend(["-stream_loop", "-1", "-t", f"{clip_dur:.2f}", "-i", str(p["file"])])
 
-    # Build filter complex
-    filter_parts = []
+    # Normalize main video stream (even dimensions, constant FPS, square SAR, yuv420p)
+    filter_parts = [
+        f"[0:v]scale={target_w}:{target_h}:force_original_aspect_ratio=decrease,"
+        f"pad={target_w}:{target_h}:(ow-iw)/2:(oh-ih)/2,setsar=1,fps={safe_fps:.3f},"
+        f"format=yuv420p,setpts=PTS-STARTPTS[basev]"
+    ]
     for k, p in enumerate(prepared_placements, start=1):
         s = p["start"]
         # Scale & pad B-roll to match original video dimensions, normalized SAR & FPS, shifted PTS
         filter_parts.append(
             f"[{k}:v]scale={target_w}:{target_h}:force_original_aspect_ratio=decrease,"
-            f"pad={target_w}:{target_h}:(ow-iw)/2:(oh-ih)/2,setsar=1,fps={orig_fps},"
-            f"setpts=PTS-STARTPTS+{s}/TB[broll{k}]"
+            f"pad={target_w}:{target_h}:(ow-iw)/2:(oh-ih)/2,setsar=1,fps={safe_fps:.3f},"
+            f"format=yuv420p,setpts=PTS-STARTPTS+{s}/TB[broll{k}]"
         )
 
-    # Chain overlay filters sequentially
-    last_v = "[0:v]"
+    # Chain overlay filters sequentially onto normalized base track
+    last_v = "[basev]"
     for k, p in enumerate(prepared_placements, start=1):
         s = p["start"]
         e = p["end"]
@@ -715,6 +715,8 @@ def compose_broll_video(
         "-pix_fmt", "yuv420p",    # Standard web-compatible pixel format
         "-c:a", "aac",
         "-b:a", "192k",
+        "-ac", "2",
+        "-ar", "44100",
         "-movflags", "+faststart",
         "-shortest",
         str(out_path),
@@ -753,6 +755,7 @@ def _run_ffmpeg_command(
         if not out_path.exists() or out_path.stat().st_size == 0:
             raise RuntimeError(f"{error_label} finished but generated output file is empty.")
 
+        validate_video_file(out_path, check_decode=True)
         return out_path
     except subprocess.TimeoutExpired as e:
         safe_unlink(out_path)
@@ -809,7 +812,7 @@ def compose_mixed_media_video(
     meta = get_video_metadata(orig_path)
     orig_w = int(meta.get("width") or 1280)
     orig_h = int(meta.get("height") or 720)
-    orig_fps = max(15.0, min(60.0, float(meta.get("fps") or 24.0)))
+    orig_fps = max(5.0, min(60.0, float(meta.get("fps") or 24.0)))
     orig_dur = float(meta.get("duration") or 0.0)
     target_w, target_h = compute_target_resolution(orig_w, orig_h, max_dimension=1920)
     orig_has_audio = bool(preserve_original_audio and has_audio_stream(orig_path))
@@ -817,6 +820,7 @@ def compose_mixed_media_video(
     ordered = sorted(timeline_segments, key=lambda s: int(s.get("order", 0) or 0))
     total_segs = len(ordered)
     prepared: List[Dict[str, Any]] = []
+    segment_errors: List[str] = []
 
     for idx, seg in enumerate(ordered):
         seg_type = str(seg.get("segment_type") or "")
@@ -866,15 +870,20 @@ def compose_mixed_media_video(
             })
 
         elif seg_type == "stock_image":
-            img_file = download_stock_image(
-                {
-                    "id": seg.get("source_asset_id") or seg_id,
-                    "download_url": seg.get("source_url"),
-                    "thumbnail_url": seg.get("thumbnail_url"),
-                    "local_path": seg.get("local_path"),
-                },
-                temp_dir,
-            )
+            try:
+                img_file = download_stock_image(
+                    {
+                        "id": seg.get("source_asset_id") or seg_id,
+                        "download_url": seg.get("source_url"),
+                        "thumbnail_url": seg.get("thumbnail_url"),
+                        "local_path": seg.get("local_path"),
+                    },
+                    temp_dir,
+                )
+            except Exception as exc:
+                logger.warning("Skipping invalid stock image segment '%s': %s", seg_id, exc)
+                segment_errors.append(f"Image '{seg_id}': {exc}")
+                continue
             prepared.append({
                 "kind": "image",
                 "file": img_file,
@@ -885,14 +894,20 @@ def compose_mixed_media_video(
             })
 
         elif seg_type == "stock_video":
-            vid_file = download_stock_clip(
-                {
-                    "id": seg.get("source_asset_id") or seg_id,
-                    "download_url": seg.get("source_url"),
-                    "local_path": seg.get("local_path"),
-                },
-                temp_dir,
-            )
+            try:
+                vid_file = download_stock_clip(
+                    {
+                        "id": seg.get("source_asset_id") or seg_id,
+                        "download_url": seg.get("source_url"),
+                        "preview_url": seg.get("preview_url"),
+                        "local_path": seg.get("local_path"),
+                    },
+                    temp_dir,
+                )
+            except Exception as exc:
+                logger.warning("Skipping invalid stock video segment '%s': %s", seg_id, exc)
+                segment_errors.append(f"Stock video '{seg_id}': {exc}")
+                continue
             prepared.append({
                 "kind": "stock_video",
                 "file": vid_file,
@@ -920,6 +935,13 @@ def compose_mixed_media_video(
             })
         else:
             raise ValueError(f"Unsupported segment_type '{seg_type}'.")
+
+    if not prepared:
+        if segment_errors:
+            raise RuntimeError(
+                "No valid mixed-media segments could be prepared: " + "; ".join(segment_errors[:3])
+            )
+        raise ValueError("Timeline must contain at least one valid playable segment.")
 
     if progress_callback:
         progress_callback(0.55, "Composing mixed-media timeline segments...")
