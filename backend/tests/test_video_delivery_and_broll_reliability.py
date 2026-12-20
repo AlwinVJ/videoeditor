@@ -421,3 +421,62 @@ def test_corrupt_source_rejection_timeline_bounds_and_incomplete_delivery_guard(
     assert client.get(f"/api/videos/{vid_id}/download").status_code == 409
     assert client.get(f"/api/videos/{vid_id}/download/file").status_code == 409
     assert client.get(f"/api/videos/{vid_id}/stream").status_code == 409
+
+
+def test_pixabay_tier_selection_and_oversized_download_fallback(test_context, tmp_path):
+    from core.stock import _select_pixabay_render_stream
+
+    # Prefers 1080p small stream (7.2 MB) over 4K large (211 MB)
+    chosen_small = _select_pixabay_render_stream(
+        {
+            "large": {"url": "https://cdn.pixabay.com/2160.mp4", "width": 3840, "height": 2160, "size": 94_000_000},
+            "medium": {"url": "https://cdn.pixabay.com/1440.mp4", "width": 2560, "height": 1440, "size": 51_000_000},
+            "small": {"url": "https://cdn.pixabay.com/1080.mp4", "width": 1920, "height": 1080, "size": 32_000_000},
+            "tiny": {"url": "https://cdn.pixabay.com/720.mp4", "width": 1280, "height": 720, "size": 11_000_000},
+        }
+    )
+    assert chosen_small["url"] == "https://cdn.pixabay.com/1080.mp4"
+
+    # When even small is >45 MB (e.g. 75 MB vertical 1080p), selects tiny (22 MB)
+    chosen_tiny = _select_pixabay_render_stream(
+        {
+            "large": {"url": "https://cdn.pixabay.com/large.mp4", "width": 2160, "height": 3840, "size": 211_672_535},
+            "small": {"url": "https://cdn.pixabay.com/small.mp4", "width": 1080, "height": 1920, "size": 75_579_502},
+            "tiny": {"url": "https://cdn.pixabay.com/tiny.mp4", "width": 720, "height": 1280, "size": 22_177_602},
+        }
+    )
+    assert chosen_tiny["url"] == "https://cdn.pixabay.com/tiny.mp4"
+
+    # Oversized Content-Length on primary URL automatically falls back to preview_url
+    sample_bytes = test_context["sample_video"].read_bytes()
+
+    class _FakeResp:
+        def __init__(self, body: bytes, length: int):
+            self._buf = io.BytesIO(body)
+            self.headers = {"Content-Type": "video/mp4", "Content-Length": str(length)}
+
+        def read(self, n=-1):
+            return self._buf.read(n)
+
+        def __enter__(self):
+            return self
+
+        def __exit__(self, *args):
+            return False
+
+    def fake_urlopen(req, timeout=45):
+        if "huge_4k.mp4" in req.full_url:
+            return _FakeResp(b"", 211_672_535)
+        return _FakeResp(sample_bytes, len(sample_bytes))
+
+    with patch("core.pipeline.urllib.request.urlopen", side_effect=fake_urlopen):
+        clip_path = download_stock_clip(
+            {
+                "id": 777,
+                "download_url": "https://cdn.pixabay.com/huge_4k.mp4",
+                "preview_url": "https://cdn.pixabay.com/safe_tiny.mp4",
+            },
+            tmp_path / "fallback_dl",
+        )
+        assert clip_path.exists()
+        assert clip_path.stat().st_size == len(sample_bytes)

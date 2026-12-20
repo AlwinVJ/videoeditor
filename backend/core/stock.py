@@ -15,6 +15,8 @@ logger = logging.getLogger("aideo.stock")
 PIXABAY_VIDEO_API_URL = "https://pixabay.com/api/videos/"
 PIXABAY_IMAGE_API_URL = "https://pixabay.com/api/"
 DEFAULT_REQUEST_TIMEOUT = 12
+MAX_RENDER_STREAM_DIMENSION = 1920
+MAX_RENDER_STREAM_BYTES = 45 * 1024 * 1024
 
 SEGMENT_COLORS = [
     {"primary": "#8b5cf6", "light": "#c4b5fd", "bg": "rgba(139, 92, 246, 0.18)", "border": "#7c3aed"},  # Violet
@@ -470,6 +472,43 @@ def _resolve_pixabay_query_and_key(
     return safe_query, resolved_key, safe_per_page, safe_page
 
 
+def _select_pixabay_render_stream(videos_dict: Dict[str, Any]) -> Dict[str, Any]:
+    """
+    Choose the best HD stock video stream that stays within cloud-safe memory and bandwidth limits.
+    Avoids selecting multi-hundred-MB 4K streams when Full HD / HD tiers are available.
+    """
+    tier_rank = {"tiny": 1, "small": 2, "medium": 3, "large": 4}
+    candidates = []
+    for tier in ("medium", "small", "tiny", "large"):
+        stream = videos_dict.get(tier)
+        if isinstance(stream, dict) and stream.get("url"):
+            w = int(stream.get("width") or 0)
+            h = int(stream.get("height") or 0)
+            sz = int(stream.get("size") or 0)
+            candidates.append((tier, stream, max(w, h), sz))
+
+    if not candidates:
+        return {}
+
+    bounded = [
+        item
+        for item in candidates
+        if (item[2] == 0 or item[2] <= MAX_RENDER_STREAM_DIMENSION)
+        and (item[3] == 0 or item[3] <= MAX_RENDER_STREAM_BYTES)
+    ]
+    if bounded:
+        bounded.sort(key=lambda item: (item[2], tier_rank[item[0]]), reverse=True)
+        return bounded[0][1]
+
+    candidates.sort(
+        key=lambda item: (
+            item[3] if item[3] > 0 else float("inf"),
+            tier_rank[item[0]],
+        )
+    )
+    return candidates[0][1]
+
+
 def search_pixabay_videos(
     query: str,
     api_key: Optional[str] = None,
@@ -505,14 +544,8 @@ def search_pixabay_videos(
 
         videos_dict = hit.get("videos", {}) or {}
 
-        # Best resolution stream for eventual B-roll placement (large > medium > small > tiny)
-        best_stream = (
-            videos_dict.get("large")
-            or videos_dict.get("medium")
-            or videos_dict.get("small")
-            or videos_dict.get("tiny")
-            or {}
-        )
+        # Select container-safe HD/Full-HD stream for B-roll rendering (avoids 4K 200+ MB OOMs)
+        best_stream = _select_pixabay_render_stream(videos_dict)
 
         # Lightweight stream for fast inline web preview (tiny > small > medium)
         preview_stream = (

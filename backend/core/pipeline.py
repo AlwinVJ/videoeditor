@@ -23,6 +23,7 @@ from core.video_io import compute_target_resolution, get_video_metadata, validat
 logger = logging.getLogger("aideo.pipeline")
 
 DEFAULT_DOWNLOAD_TIMEOUT = 45
+MAX_PREFERRED_STOCK_BYTES = 55 * 1024 * 1024
 
 
 def _stream_download_url(
@@ -33,6 +34,7 @@ def _stream_download_url(
     min_cached_bytes: int = 1024,
     max_attempts: int = 3,
     retry_backoff_seconds: float = 0.6,
+    max_bytes: Optional[int] = None,
 ) -> Path:
     """Resolve local file/URI or stream-download HTTP(S) asset to cached_path atomically with retries."""
     if cached_path.exists() and cached_path.stat().st_size > min_cached_bytes:
@@ -77,14 +79,22 @@ def _stream_download_url(
                     if expected_len_raw and str(expected_len_raw).strip().isdigit()
                     else None
                 )
+                if max_bytes is not None and expected_len is not None and expected_len > max_bytes:
+                    raise ValueError(
+                        f"Remote asset {label} exceeds preferred size limit ({expected_len} > {max_bytes} bytes)."
+                    )
                 bytes_written = 0
                 with open(tmp_download_path, "wb") as out_fh:
                     while True:
                         chunk = response.read(65536)
                         if not chunk:
                             break
-                        out_fh.write(chunk)
                         bytes_written += len(chunk)
+                        if max_bytes is not None and bytes_written > max_bytes:
+                            raise ValueError(
+                                f"Streamed asset {label} exceeded size limit ({max_bytes} bytes)."
+                            )
+                        out_fh.write(chunk)
 
             if not tmp_download_path.exists() or bytes_written == 0:
                 safe_unlink(tmp_download_path)
@@ -158,14 +168,20 @@ def _download_with_fallbacks(
                 urls.append(cleaned)
 
     last_exc: Optional[Exception] = None
-    for url in urls:
+    for idx, url in enumerate(urls):
+        has_fallback = idx < len(urls) - 1
         try:
+            download_kwargs: Dict[str, Any] = {
+                "label": label,
+                "timeout": timeout,
+                "min_cached_bytes": min_cached_bytes,
+            }
+            if has_fallback:
+                download_kwargs["max_bytes"] = MAX_PREFERRED_STOCK_BYTES
             downloaded = _stream_download_url(
                 url,
                 cached_path,
-                label=label,
-                timeout=timeout,
-                min_cached_bytes=min_cached_bytes,
+                **download_kwargs,
             )
             if validator is not None:
                 try:
@@ -667,11 +683,14 @@ def compose_broll_video(
 
     ffmpeg_exe = get_ffmpeg_executable()
 
-    # Build FFmpeg command inputs
+    # Build FFmpeg command inputs with bounded decoder/filter thread memory
     cmd = [
         ffmpeg_exe,
         "-y",
         "-loglevel", "error",
+        "-threads", "2",
+        "-filter_threads", "1",
+        "-filter_complex_threads", "1",
         "-i", str(orig_path),  # Input 0: original video
     ]
 
@@ -716,7 +735,9 @@ def compose_broll_video(
         "-map", "0:a:0?",         # Preserve primary original audio stream if present
         "-c:v", "libx264",
         "-preset", "ultrafast",   # Fast render for interactive web UI
+        "-tune", "fastdecode",
         "-crf", "23",
+        "-threads", "2",
         "-pix_fmt", "yuv420p",    # Standard web-compatible pixel format
         "-c:a", "aac",
         "-b:a", "192k",
@@ -952,7 +973,14 @@ def compose_mixed_media_video(
         progress_callback(0.55, "Composing mixed-media timeline segments...")
 
     ffmpeg_exe = get_ffmpeg_executable()
-    cmd = [ffmpeg_exe, "-y", "-loglevel", "error"]
+    cmd = [
+        ffmpeg_exe,
+        "-y",
+        "-loglevel", "error",
+        "-threads", "2",
+        "-filter_threads", "1",
+        "-filter_complex_threads", "1",
+    ]
     filter_parts: List[str] = []
 
     for idx, item in enumerate(prepared):
@@ -1006,7 +1034,9 @@ def compose_mixed_media_video(
     cmd.extend([
         "-c:v", "libx264",
         "-preset", "ultrafast",
+        "-tune", "fastdecode",
         "-crf", "23",
+        "-threads", "2",
         "-pix_fmt", "yuv420p",
         "-movflags", "+faststart",
         str(out_path),
